@@ -137,7 +137,7 @@ jobs:
           fi
       - if: ${{ runner.environment == 'self-hosted' }}
         run: if [[ ! $(docker ps) ]]; then sudo reboot; fi
-      - name: Clear stale skip-worktree bits left by a crashed previous run
+      - name: Clear stale Git state left by a crashed or cancelled previous run
         uses: WillBooster/reusable-workflows/.github/actions/clear-stale-skip-worktree@main
       - uses: actions/checkout@v7.0.1
         with:
