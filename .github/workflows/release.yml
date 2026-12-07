@@ -112,26 +112,34 @@ jobs:
       - name: Clear stale Git state left by a crashed or cancelled previous run
         uses: WillBooster/reusable-workflows/.github/actions/clear-stale-skip-worktree@main
       # semantic-release and the consumer's release scripts need the full history and every tag.
+      # A persistent self-hosted workspace carries .git state over from earlier runs, which can
+      # make this checkout fail or leave the repository shallow even after fetching the full
+      # history, so either outcome rebuilds the clone from scratch below.
       - uses: actions/checkout@v7.0.1
+        id: checkout
+        continue-on-error: true
         with:
           fetch-depth: 0
-      # A persistent self-hosted workspace carries .git state over from earlier runs, which can
-      # leave the repository shallow even after the checkout above fetched the full history, so
-      # an incomplete checkout is rebuilt from scratch. This runs before anything is generated in
-      # the working tree, which the rebuilding checkout deletes.
+      # This runs before anything is generated in the working tree, which the rebuilding
+      # checkout deletes.
       - name: Check that the checkout has the full history
         id: full-history
         run: |
-          if [[ "$(git rev-parse --is-shallow-repository)" == "false" ]]; then
+          if [[ "$CHECKOUT_OUTCOME" != 'success' ]]; then
+            echo '::warning::The checkout failed; rebuilding it from scratch.'
+          elif [[ "$(git rev-parse --is-shallow-repository)" == 'true' ]]; then
+            echo '::warning::The checkout is still shallow after fetching the full history; rebuilding it from scratch.'
+            echo 'Shallow boundaries left in the repository, with the refs that reach them:'
+            while read -r commit; do
+              echo "$commit"
+              git for-each-ref --contains "$commit" --format='  %(refname)' 2> /dev/null || true
+            done < .git/shallow
+          else
             exit 0
           fi
-          echo '::warning::The checkout is still shallow after fetching the full history; rebuilding it from scratch.'
-          echo 'Shallow boundaries left in the repository, with the refs that reach them:'
-          while read -r commit; do
-            echo "$commit"
-            git for-each-ref --contains "$commit" --format='  %(refname)' 2> /dev/null || true
-          done < .git/shallow
           echo "rebuild=true" >> "$GITHUB_OUTPUT"
+        env:
+          CHECKOUT_OUTCOME: ${{ steps.checkout.outcome }}
       - if: ${{ steps.full-history.outputs.rebuild == 'true' }}
         name: Remove the broken clone
         # Without .git, actions/checkout deletes the rest of the directory and clones afresh.
