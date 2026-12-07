@@ -109,9 +109,46 @@ jobs:
       # which would override the input's declared default.
       WB_ENV: ${{ inputs.environment || 'production' }}
     steps:
-      - name: Clear stale skip-worktree bits left by a crashed previous run
+      - name: Clear stale Git state left by a crashed or cancelled previous run
         uses: WillBooster/reusable-workflows/.github/actions/clear-stale-skip-worktree@main
       - uses: actions/checkout@v7.0.1
+      # semantic-release and the consumer's release scripts need the full history and every tag.
+      # A persistent self-hosted workspace carries .git state over from earlier runs, which can
+      # leave the repository broken in ways this fetch cannot repair (e.g. still shallow after
+      # `--unshallow`), so a failure here rebuilds the clone from scratch. This runs before
+      # anything is generated in the working tree, which the rebuilding checkout deletes.
+      # `--unshallow` fails on a complete repository, hence the conditional.
+      - name: Fetch the full history and tags
+        id: full-history
+        run: |
+          is_shallow() { [[ "$(git rev-parse --is-shallow-repository)" == "true" ]]; }
+          fetch_all() {
+            if is_shallow; then
+              git fetch --unshallow --prune --prune-tags --tags --force
+            else
+              git fetch --prune --prune-tags --tags --force
+            fi
+          }
+          if { fetch_all || { sleep 10; fetch_all; }; } && ! is_shallow; then
+            exit 0
+          fi
+          echo '::warning::The checkout could not be completed to the full history; rebuilding it from scratch.'
+          if [[ -s .git/shallow ]]; then
+            echo 'Shallow boundaries left in the repository, with the refs that reach them:'
+            while read -r commit; do
+              echo "$commit"
+              git for-each-ref --contains "$commit" --format='  %(refname)' 2> /dev/null || true
+            done < .git/shallow
+          fi
+          echo "rebuild=true" >> "$GITHUB_OUTPUT"
+      - if: ${{ steps.full-history.outputs.rebuild == 'true' }}
+        name: Remove the broken clone
+        # Without .git, actions/checkout deletes the rest of the directory and clones afresh.
+        run: rm -rf .git
+      - if: ${{ steps.full-history.outputs.rebuild == 'true' }}
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
       - name: Check version files
         id: check-ver
         run: |
@@ -338,23 +375,15 @@ jobs:
       - if: ${{ steps.stale-check.outputs.stale != 'true' && (inputs.trigger_deploy_workflow || env.HAS_DISCORD_WEBHOOK_URL == 'true' || github.run_attempt != '1') }}
         name: Record the tags existing before the release
         id: pre-release-tag
-        # The checkout is shallow and tag-less, so fetch the tags first (`--unshallow` on a
-        # shallow clone so the refs resolve; it fails on a complete repository, e.g.
-        # persistent self-hosted workspaces, hence the conditional). Retry once, then FAIL:
-        # nothing has been published yet, and an unknown baseline could otherwise attribute
-        # a pre-existing tag to this run (e.g. a re-run of an already-released commit) and
-        # re-dispatch its deploy.
+        # Refresh the tags right before the release (the full-history step above made the
+        # repository complete). Retry once, then FAIL: nothing has been published yet, and an
+        # unknown baseline could otherwise attribute a pre-existing tag to this run (e.g. a
+        # re-run of an already-released commit) and re-dispatch its deploy.
         run: |
           # --prune-tags drops runner-local tags absent from the remote (persistent
           # self-hosted workspaces can retain a tag from a run whose push failed), so the
           # baseline reflects the remote tag namespace.
-          fetch_tags() {
-            if [[ "$(git rev-parse --is-shallow-repository)" == "true" ]]; then
-              git fetch --unshallow --prune --prune-tags --tags --force
-            else
-              git fetch --prune --prune-tags --tags --force
-            fi
-          }
+          fetch_tags() { git fetch --prune --prune-tags --tags --force; }
           fetch_tags || { sleep 10; fetch_tags; }
           git tag --list | sort > "$RUNNER_TEMP/tags-before-release.txt"
       - if: ${{ steps.stale-check.outputs.stale != 'true' && inputs.file_path_1 && env.HAS_FILE_CONTENT_1 == 'true' }}
