@@ -63,6 +63,9 @@ jobs:
         run: |
           echo '::error::Fork pull requests are not supported on persistent self-hosted runners.'
           exit 1
+      - if: ${{ needs.pre.outputs.should_skip != 'true' }}
+        name: Clear stale Git state left by a crashed or cancelled previous run
+        uses: WillBooster/reusable-workflows/.github/actions/clear-stale-skip-worktree@main
       # actions/checkout authenticates over HTTPS with GITHUB_TOKEN on both hosted and
       # self-hosted runners, so self-hosted runners need no SSH deploy key. This workflow never
       # pushes, so the default ref (the pull-request merge ref) is checked out everywhere.
