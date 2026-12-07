@@ -127,13 +127,15 @@ jobs:
         run: |
           if [[ "$CHECKOUT_OUTCOME" != 'success' ]]; then
             echo '::warning::The checkout failed; rebuilding it from scratch.'
-          elif [[ "$(git rev-parse --is-shallow-repository)" == 'true' ]]; then
-            echo '::warning::The checkout is still shallow after fetching the full history; rebuilding it from scratch.'
-            echo 'Shallow boundaries left in the repository, with the refs that reach them:'
-            while read -r commit; do
-              echo "$commit"
-              git for-each-ref --contains "$commit" --format='  %(refname)' 2> /dev/null || true
-            done < .git/shallow
+          elif [[ "$(git rev-parse --is-shallow-repository 2> /dev/null)" != 'false' ]]; then
+            echo '::warning::The checkout is not a complete Git repository; rebuilding it from scratch.'
+            if [[ -s .git/shallow ]]; then
+              echo 'Shallow boundaries left in the repository, with the refs that reach them:'
+              while read -r commit; do
+                echo "$commit"
+                git for-each-ref --contains "$commit" --format='  %(refname)' 2> /dev/null || true
+              done < .git/shallow
+            fi
           else
             exit 0
           fi
