@@ -70,7 +70,7 @@ jobs:
       # self-hosted runners, so self-hosted runners need no SSH deploy key. This workflow never
       # pushes, so the default ref (the pull-request merge ref) is checked out everywhere.
       - if: ${{ needs.pre.outputs.should_skip != 'true' }}
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The pull-request merge commit's first parent (HEAD^1) is the base the Cargo.lock gate diffs against.
           fetch-depth: 2
@@ -169,7 +169,7 @@ jobs:
           fi
       # Self-hosted runners keep the working directory (including target/) across runs.
       - if: ${{ needs.pre.outputs.should_skip != 'true' && runner.environment != 'self-hosted' }}
-        uses: Swatinem/rust-cache@v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: ${{ inputs.working_directory }}
       - if: ${{ needs.pre.outputs.should_skip != 'true' }}
