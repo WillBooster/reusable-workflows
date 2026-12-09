@@ -70,7 +70,7 @@ jobs:
       # GitHub's Branch Protection and Rulesets require job running, so we should not skip entier jobs.
       - if: ${{ !inputs.no_skip }}
         id: skip_check
-        uses: fkirc/skip-duplicate-actions@04a1aebece824b56e6ad6a401d015479cd1c50b3
+        uses: fkirc/skip-duplicate-actions@68d9818f695f5790eaca026a4c1531c4985ccc4b # v5.3.3
         with:
           cancel_others: false
           skip_after_successful_duplicate: true
@@ -173,7 +173,7 @@ jobs:
       - if: ${{ runner.environment == 'self-hosted' }}
         run: if [[ ! $(docker ps) ]]; then sudo reboot; fi
       - if: ${{ needs.pre.outputs.should_skip != 'true' }}
-        uses: fkirc/skip-duplicate-actions@04a1aebece824b56e6ad6a401d015479cd1c50b3
+        uses: fkirc/skip-duplicate-actions@68d9818f695f5790eaca026a4c1531c4985ccc4b # v5.3.3
         with:
           cancel_others: true
           paths_ignore: ${{ inputs.paths_ignore }}
