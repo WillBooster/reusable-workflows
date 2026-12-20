@@ -196,12 +196,16 @@ function isLockfilePath(filePath) {
 }
 
 function postRequest(requestPath) {
-  return execFileSync(
+  const responsePath = `${requestPath}.response`;
+  execFileSync(
     'curl',
     [
-      // stdout is parsed as one JSON document. --fail-with-body preserves each retried
-      // HTTP error body there, concatenating it with the eventual successful response.
       '--fail',
+      // --retry alone gives up on a connection reset.
+      '--retry-all-errors',
+      // curl discards a partial body before a retry only from a file; on stdout it would precede the next response.
+      '--output',
+      responsePath,
       // Railway's proxy allows roughly 300 seconds per request; stay just below it so large
       // uncached lockfile diffs can finish while retries make incremental progress via the
       // service's persistent scan cache.
@@ -219,8 +223,9 @@ function postRequest(requestPath) {
       '--data-binary',
       `@${requestPath}`,
     ],
-    { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }
+    { encoding: 'utf8' }
   );
+  return fs.readFileSync(responsePath, 'utf8');
 }
 
 function readBaseFile(filePath) {
