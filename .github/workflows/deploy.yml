@@ -498,18 +498,18 @@ jobs:
           is_deployed_version() {
             [[ "$CHECKS_VERSION" == 'true' ]] || return 0
             node -e '
-              const [body, expected] = process.argv.slice(1);
+              const expected = process.argv[1];
               let version;
-              try { version = JSON.parse(body)?.version; } catch {}
+              try { version = JSON.parse(require("fs").readFileSync(0, "utf8"))?.version; } catch {}
               if (version === expected) process.exit(0);
               console.log(`Expected version ${expected}, but got ${JSON.stringify(version) ?? "none"}`);
               process.exit(1);
-            ' "$1" "$WB_VERSION"
+            ' "$WB_VERSION"
           }
           i=0
           while (( SECONDS < deadline )); do
             i=$((i + 1))
-            if body=$(curl --fail --silent --show-error --max-time 10 "$url") && is_deployed_version "$body"; then
+            if body=$(curl --fail --silent --show-error --max-time 10 "$url") && is_deployed_version <<< "$body"; then
               echo "Health check passed on attempt $i: $url"
               exit 0
             fi
