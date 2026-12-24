@@ -501,16 +501,16 @@ jobs:
               "${request[@]}" > /dev/null
               return
             fi
-            local body
-            body=$("${request[@]}") || return
-            node -e '
+            : # pipefail: a transfer that breaks off must fail even when what arrived names the version.
+            set -o pipefail
+            "${request[@]}" | node -e '
               const expected = process.env.WB_VERSION;
               let version;
               try { version = JSON.parse(require("fs").readFileSync(0, "utf8"))?.version; } catch {}
               if (version === expected) process.exit(0);
               console.log(`Expected version ${expected}, but got ${JSON.stringify(version) ?? "none"}`);
               process.exit(1);
-            ' <<< "$body"
+            '
           }
           i=0
           while (( SECONDS < deadline )); do
