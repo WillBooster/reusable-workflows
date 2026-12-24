@@ -495,21 +495,27 @@ jobs:
           # resolve (each attempt fails fast under negative DNS caching), while a hanging endpoint
           # burns up to 10 s per attempt - the deadline bounds both cases at ~5 minutes.
           deadline=$((SECONDS + 300))
-          is_deployed_version() {
-            [[ "$CHECKS_VERSION" == 'true' ]] || return 0
+          request=(curl --fail --silent --show-error --max-time 10 "$url")
+          is_healthy() {
+            if [[ "$CHECKS_VERSION" != 'true' ]]; then
+              "${request[@]}" > /dev/null
+              return
+            fi
+            local body
+            body=$("${request[@]}") || return
             node -e '
-              const expected = process.argv[1];
+              const expected = process.env.WB_VERSION;
               let version;
               try { version = JSON.parse(require("fs").readFileSync(0, "utf8"))?.version; } catch {}
               if (version === expected) process.exit(0);
               console.log(`Expected version ${expected}, but got ${JSON.stringify(version) ?? "none"}`);
               process.exit(1);
-            ' "$WB_VERSION"
+            ' <<< "$body"
           }
           i=0
           while (( SECONDS < deadline )); do
             i=$((i + 1))
-            if body=$(curl --fail --silent --show-error --max-time 10 "$url") && is_deployed_version <<< "$body"; then
+            if is_healthy; then
               echo "Health check passed on attempt $i: $url"
               exit 0
             fi
