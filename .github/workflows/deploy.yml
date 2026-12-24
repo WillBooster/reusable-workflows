@@ -33,6 +33,10 @@ on:
         # Path appended to server_url for a post-deploy health check (e.g., /api/ping). Empty disables the check.
         required: false
         type: string
+      health_check_version:
+        description: Requires health_check_path. Also wait until the health check answers JSON whose `version` is the deployed WB_VERSION, as the former version may answer for a while.
+        required: false
+        type: boolean
       ignore_renovate:
         required: false
         type: boolean
@@ -481,19 +485,37 @@ jobs:
           TAKUMI_GUARD_TOKEN: ${{ secrets.TAKUMI_GUARD_TOKEN }}
           VERDACCIO_TOKEN: ${{ secrets.VERDACCIO_TOKEN }}
 
-      - if: ${{ inputs.health_check_path }}
+      - if: ${{ inputs.health_check_path || inputs.health_check_version }}
         name: Check health of deployed server
         run: |
+          [[ -n "${HEALTH_CHECK_PATH:-}" ]] || { echo "::error::health_check_version requires health_check_path"; exit 1; }
           [[ -n "${SERVER_URL:-}" ]] || { echo "::error::health_check_path requires server_url"; exit 1; }
           url="${SERVER_URL%/}/${HEALTH_CHECK_PATH#/}"
           # Poll with a wall-clock deadline: a freshly attached custom domain can take minutes to
           # resolve (each attempt fails fast under negative DNS caching), while a hanging endpoint
           # burns up to 10 s per attempt - the deadline bounds both cases at ~5 minutes.
           deadline=$((SECONDS + 300))
+          request=(curl --fail --silent --show-error --max-time 10 "$url")
+          is_healthy() {
+            if [[ "$CHECKS_VERSION" != 'true' ]]; then
+              "${request[@]}" > /dev/null
+              return
+            fi
+            : # pipefail: a transfer that breaks off must fail even when what arrived names the version.
+            set -o pipefail
+            "${request[@]}" | node -e '
+              const expected = process.env.WB_VERSION;
+              let version;
+              try { version = JSON.parse(require("fs").readFileSync(0, "utf8"))?.version; } catch {}
+              if (version === expected) process.exit(0);
+              console.log(`Expected version ${expected}, but got ${JSON.stringify(version) ?? "none"}`);
+              process.exit(1);
+            '
+          }
           i=0
           while (( SECONDS < deadline )); do
             i=$((i + 1))
-            if curl --fail --silent --show-error --max-time 10 "$url" > /dev/null; then
+            if is_healthy; then
               echo "Health check passed on attempt $i: $url"
               exit 0
             fi
@@ -505,6 +527,7 @@ jobs:
         env:
           SERVER_URL: ${{ inputs.server_url }}
           HEALTH_CHECK_PATH: ${{ inputs.health_check_path }}
+          CHECKS_VERSION: ${{ inputs.health_check_version }}
 
       # always(): runs even when an earlier step failed, so the failure notification below
       # always has REPO_LINK/COMMIT_LINK/WORKFLOW_URL available.
