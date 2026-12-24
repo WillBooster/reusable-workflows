@@ -33,6 +33,10 @@ on:
         # Path appended to server_url for a post-deploy health check (e.g., /api/ping). Empty disables the check.
         required: false
         type: string
+      health_check_version:
+        description: Also wait until the health check answers JSON whose `version` is the deployed WB_VERSION, as the former version may answer for a while.
+        required: false
+        type: boolean
       ignore_renovate:
         required: false
         type: boolean
@@ -490,10 +494,21 @@ jobs:
           # resolve (each attempt fails fast under negative DNS caching), while a hanging endpoint
           # burns up to 10 s per attempt - the deadline bounds both cases at ~5 minutes.
           deadline=$((SECONDS + 300))
+          is_deployed_version() {
+            [[ "$CHECKS_VERSION" == 'true' ]] || return 0
+            node -e '
+              const [body, expected] = process.argv.slice(1);
+              let version;
+              try { version = JSON.parse(body)?.version; } catch {}
+              if (version === expected) process.exit(0);
+              console.log(`Expected version ${expected}, but got ${JSON.stringify(version) ?? "none"}`);
+              process.exit(1);
+            ' "$1" "$WB_VERSION"
+          }
           i=0
           while (( SECONDS < deadline )); do
             i=$((i + 1))
-            if curl --fail --silent --show-error --max-time 10 "$url" > /dev/null; then
+            if body=$(curl --fail --silent --show-error --max-time 10 "$url") && is_deployed_version "$body"; then
               echo "Health check passed on attempt $i: $url"
               exit 0
             fi
@@ -505,6 +520,7 @@ jobs:
         env:
           SERVER_URL: ${{ inputs.server_url }}
           HEALTH_CHECK_PATH: ${{ inputs.health_check_path }}
+          CHECKS_VERSION: ${{ inputs.health_check_version }}
 
       # always(): runs even when an earlier step failed, so the failure notification below
       # always has REPO_LINK/COMMIT_LINK/WORKFLOW_URL available.
