@@ -34,7 +34,7 @@ on:
         required: false
         type: string
       health_check_version:
-        description: Also wait until the health check answers JSON whose `version` is the deployed WB_VERSION, as the former version may answer for a while.
+        description: Requires health_check_path. Also wait until the health check answers JSON whose `version` is the deployed WB_VERSION, as the former version may answer for a while.
         required: false
         type: boolean
       ignore_renovate:
@@ -485,9 +485,10 @@ jobs:
           TAKUMI_GUARD_TOKEN: ${{ secrets.TAKUMI_GUARD_TOKEN }}
           VERDACCIO_TOKEN: ${{ secrets.VERDACCIO_TOKEN }}
 
-      - if: ${{ inputs.health_check_path }}
+      - if: ${{ inputs.health_check_path || inputs.health_check_version }}
         name: Check health of deployed server
         run: |
+          [[ -n "${HEALTH_CHECK_PATH:-}" ]] || { echo "::error::health_check_version requires health_check_path"; exit 1; }
           [[ -n "${SERVER_URL:-}" ]] || { echo "::error::health_check_path requires server_url"; exit 1; }
           url="${SERVER_URL%/}/${HEALTH_CHECK_PATH#/}"
           # Poll with a wall-clock deadline: a freshly attached custom domain can take minutes to
