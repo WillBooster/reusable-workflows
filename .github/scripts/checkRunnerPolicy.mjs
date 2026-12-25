@@ -46,7 +46,11 @@ for (const file of fs.readdirSync('.github/workflows').filter((name) => name.end
         }
       }
     }
-    if ('runs_on' in defaults) {
+    if (name === 'pre') {
+      const runs_on = '["self-hosted","macOS","large"]';
+      assert.deepEqual(evaluate(true, { runs_on }), ['self-hosted', 'small'], `${file}:${name} occupies test runners`);
+      assert.equal(evaluate(false, { runs_on: '"macos-latest"' }), 'ubuntu-latest');
+    } else if ('runs_on' in defaults) {
       const labels = ['self-hosted', 'macOS', 'custom-pool'];
       assert.deepEqual(
         evaluate(true, { runs_on: JSON.stringify(labels) }),

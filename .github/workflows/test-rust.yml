@@ -37,11 +37,12 @@ jobs:
   pre:
     # To avoid testing on synced (mirrored) repos.
     if: ${{ !inputs.target_organization || github.repository_owner == inputs.target_organization }}
-    runs-on: ${{ (inputs.runs_on && (toJSON(github.event.repository.private) == 'false' || (startsWith(inputs.runs_on, '[') && contains(fromJSON(inputs.runs_on), 'self-hosted'))) && fromJSON(inputs.runs_on)) || (toJSON(github.event.repository.private) == 'false' && 'ubuntu-latest') || fromJSON(format('["self-hosted", "{0}"]', inputs.ci_label)) }}
+    # `small` includes runners whose old OS cannot run many tools, so this job may use only JavaScript
+    # actions, which run on the Node bundled with the runner.
+    runs-on: ${{ toJSON(github.event.repository.private) == 'false' && 'ubuntu-latest' || fromJSON('["self-hosted", "small"]') }}
     outputs:
       should_skip: ${{ steps.skip_check.outputs.should_skip }}
     steps:
-      # GitHub's Branch Protection and Rulesets require job running, so we should not skip entire jobs.
       - if: ${{ !inputs.no_skip }}
         id: skip_check
         uses: fkirc/skip-duplicate-actions@68d9818f695f5790eaca026a4c1531c4985ccc4b # v5.3.3
@@ -50,7 +51,9 @@ jobs:
           skip_after_successful_duplicate: true
           paths_ignore: ${{ inputs.paths_ignore }}
   test-rust:
-    needs: [pre]
+    needs: pre
+    # When `pre` fails, run the tests: a job skipped because of a failed dependency satisfies a required check.
+    if: ${{ !cancelled() && needs.pre.result != 'skipped' && needs.pre.outputs.should_skip != 'true' }}
     runs-on: ${{ (inputs.runs_on && (toJSON(github.event.repository.private) == 'false' || (startsWith(inputs.runs_on, '[') && contains(fromJSON(inputs.runs_on), 'self-hosted'))) && fromJSON(inputs.runs_on)) || (toJSON(github.event.repository.private) == 'false' && 'ubuntu-latest') || fromJSON(format('["self-hosted", "{0}"]', inputs.ci_label)) }}
     env:
       CARGO_TERM_COLOR: always
@@ -63,14 +66,12 @@ jobs:
         run: |
           echo '::error::Fork pull requests are not supported on persistent self-hosted runners.'
           exit 1
-      - if: ${{ needs.pre.outputs.should_skip != 'true' }}
-        name: Clear stale Git state left by a crashed or cancelled previous run
+      - name: Clear stale Git state left by a crashed or cancelled previous run
         uses: WillBooster/reusable-workflows/.github/actions/clear-stale-skip-worktree@main
       # actions/checkout authenticates over HTTPS with GITHUB_TOKEN on both hosted and
       # self-hosted runners, so self-hosted runners need no SSH deploy key. This workflow never
       # pushes, so the default ref (the pull-request merge ref) is checked out everywhere.
-      - if: ${{ needs.pre.outputs.should_skip != 'true' }}
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The pull-request merge commit's first parent (HEAD^1) is the base the Cargo.lock gate diffs against.
           fetch-depth: 2
@@ -87,7 +88,7 @@ jobs:
       # no substitute, since it omits entries for inactive optional dependencies. The base lockfile is
       # trusted, and entries missed there only widen the check. Crates the organization publishes itself
       # are exempt so that its repositories can adopt a release immediately.
-      - if: ${{ needs.pre.outputs.should_skip != 'true' && github.event_name == 'pull_request' }}
+      - if: ${{ github.event_name == 'pull_request' }}
         name: Reject crates.io versions published less than 7 days ago
         timeout-minutes: 15
         working-directory: ${{ inputs.working_directory }}
@@ -130,16 +131,14 @@ jobs:
             fi
           done < <(comm -13 <(git show HEAD^1:./Cargo.lock 2> /dev/null | crates_io_packages) <(crates_io_packages < Cargo.lock))
           exit "$failed"
-      - if: ${{ needs.pre.outputs.should_skip != 'true' }}
-        name: Set up rustup
+      - name: Set up rustup
         # Self-hosted runners may not have rustup; install it once into the persistent home directory.
         run: |
           if ! command -v rustup > /dev/null && [[ ! -x "$HOME/.cargo/bin/rustup" ]]; then
             curl --proto '=https' --tlsv1.2 --fail --show-error --silent https://sh.rustup.rs | sh -s -- -y --default-toolchain none --no-modify-path
           fi
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-      - if: ${{ needs.pre.outputs.should_skip != 'true' }}
-        name: Install Rust toolchain
+      - name: Install Rust toolchain
         working-directory: ${{ inputs.working_directory }}
         run: |
           # rust-toolchain(.toml) should pin a concrete toolchain so builds don't drift across runs.
@@ -156,7 +155,7 @@ jobs:
           if ! printf '1.100.0\n%s\n' "$rust_version" | sort -V -C; then
             echo "::warning::Rust $rust_version ignores the crate publish-age gate in .cargo/config.toml; pin Rust 1.100 or later in rust-toolchain.toml."
           fi
-      - if: ${{ needs.pre.outputs.should_skip != 'true' && runner.os == 'Linux' }}
+      - if: ${{ runner.os == 'Linux' }}
         name: Install Tauri system dependencies
         working-directory: ${{ inputs.working_directory }}
         # cf. https://tauri.app/start/prerequisites/#linux
@@ -168,11 +167,10 @@ jobs:
             fi
           fi
       # Self-hosted runners keep the working directory (including target/) across runs.
-      - if: ${{ needs.pre.outputs.should_skip != 'true' && runner.environment != 'self-hosted' }}
+      - if: ${{ runner.environment != 'self-hosted' }}
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: ${{ inputs.working_directory }}
-      - if: ${{ needs.pre.outputs.should_skip != 'true' }}
-        name: Test
+      - name: Test
         working-directory: ${{ inputs.working_directory }}
         run: ${{ inputs.test_command }}
