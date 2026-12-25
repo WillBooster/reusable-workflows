@@ -80,7 +80,7 @@ jobs:
       # the default branch brought into a pull request.
       - if: ${{ !inputs.no_skip && github.event_name == 'pull_request' && steps.skip_check.outputs.should_skip != 'true' }}
         id: changed_paths
-        uses: WillBooster/reusable-workflows/.github/actions/check-changed-paths@main
+        uses: WillBooster/reusable-workflows/.github/actions/check-changed-paths@e75a0d4326e3517d58e02b4dd6e45c9c6c0f3f75
         with:
           base: ${{ github.base_ref }}
           head: ${{ github.event.pull_request.head.sha }}

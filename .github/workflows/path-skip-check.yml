@@ -1,0 +1,19 @@
+name: Path skip check
+on:
+  pull_request:
+  push:
+    branches: [tmp/path-skip-base]
+permissions:
+  actions: write
+  contents: write
+jobs:
+  before:
+    uses: WillBooster/reusable-workflows/.github/workflows/test.yml@main
+    with: &with
+      paths_ignore: '["ignored/**"]'
+    secrets: &secrets
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  after:
+    uses: ./.github/workflows/test.yml
+    with: *with
+    secrets: *secrets
