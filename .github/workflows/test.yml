@@ -74,10 +74,10 @@ jobs:
         with:
           cancel_others: false
           skip_after_successful_duplicate: true
-          # This action applies the patterns to each commit, so merging the default branch into a pull
-          # request would run the tests for files the pull request does not change.
-          paths_ignore: ${{ github.event_name == 'pull_request' && '[]' || inputs.paths_ignore }}
-          paths: ${{ github.event_name == 'pull_request' && '[]' || inputs.paths }}
+          paths_ignore: ${{ inputs.paths_ignore }}
+          paths: ${{ inputs.paths }}
+      # The step above applies the patterns to each commit, so it runs the tests for files that merging
+      # the default branch brought into a pull request.
       - if: ${{ !inputs.no_skip && github.event_name == 'pull_request' && steps.skip_check.outputs.should_skip != 'true' }}
         id: changed_paths
         uses: WillBooster/reusable-workflows/.github/actions/check-changed-paths@main

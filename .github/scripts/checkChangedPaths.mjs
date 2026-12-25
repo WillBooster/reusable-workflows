@@ -24,14 +24,11 @@ const cases = [
   ['a change and its revert', docsOnly, { files: [] }, 'true'],
   ['a merge base with only ignored files since a success', docsOnly, { files: [docs] }, 'true', ['code-tree']],
   ['a merge base with untested code', docsOnly, { files: [docs] }, 'false', ['initial-tree']],
-  ['only ignored files since a success of the pull request', docsOnly, { files: [docs] }, 'true', ['previous-tree']],
   ['a response without files', docsOnly, {}, 'false'],
   ['an API failure', docsOnly, undefined, 'false'],
 ];
 
 const commits = {
-  head: { files: [docs], parents: [{ sha: 'previous' }] },
-  previous: { files: [docs], parents: [{ sha: 'docs' }] },
   docs: { files: [docs], parents: [{ sha: 'code' }] },
   code: { files: [code], parents: [{ sha: 'initial' }] },
 };

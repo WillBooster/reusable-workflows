@@ -36,11 +36,8 @@ async function canSkip(paths, pathsIgnore) {
     }
     // A skipped run counts as a success of its tree, which lets later runs of the same tree skip the
     // tests too, e.g., the push that merges this pull request. It must not vouch for untested code.
-    if (
-      !(await isTested(comparison.merge_base_commit.sha, paths, pathsIgnore)) &&
-      !(await isTested(getInput('head'), paths, pathsIgnore))
-    ) {
-      console.log('Run the tests because they have not succeeded for the code that the pull request is based on.');
+    if (!(await isTested(comparison.merge_base_commit.sha, paths, pathsIgnore))) {
+      console.log('Run the tests because they have not succeeded for the merge base.');
       return false;
     }
     console.log('Skip the tests because the pull request changes no file that needs them.');
@@ -52,7 +49,7 @@ async function canSkip(paths, pathsIgnore) {
 }
 
 /** Judges a commit as skip-duplicate-actions does for a push: skippable changes keep an earlier success valid. */
-async function isTested(headSha, paths, pathsIgnore) {
+async function isTested(commitSha, paths, pathsIgnore) {
   const { workflow_id } = await fetchApi(`actions/runs/${process.env.GITHUB_RUN_ID}`);
   const fetchTestedTrees = async (query) => {
     const { workflow_runs } = await fetchApi(`actions/workflows/${workflow_id}/runs?status=success&${query}`);
@@ -62,7 +59,7 @@ async function isTested(headSha, paths, pathsIgnore) {
   // by squashing. The runs of a commit itself may be older than them.
   const latestTestedTrees = await fetchTestedTrees('per_page=100');
 
-  let sha = headSha;
+  let sha = commitSha;
   for (let i = 0; sha && i < MAX_COMMITS; i++) {
     const { commit, files, parents } = await fetchApi(`commits/${sha}`);
     const treeSha = commit.tree.sha;
