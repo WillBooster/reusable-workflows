@@ -90,7 +90,7 @@ jobs:
   test:
     needs: pre
     # When `pre` fails, run the tests: a job skipped because of a failed dependency satisfies a required check.
-    if: ${{ !cancelled() && needs.pre.result != 'skipped' && needs.pre.outputs.should_skip != 'true' }}
+    if: ${{ !cancelled() && needs.pre.result != 'skipped' && (needs.pre.result == 'failure' || needs.pre.outputs.should_skip != 'true') }}
     runs-on: ${{ (inputs.runs_on && (toJSON(github.event.repository.private) == 'false' || (startsWith(inputs.runs_on, '[') && contains(fromJSON(inputs.runs_on), 'self-hosted'))) && fromJSON(inputs.runs_on)) || (toJSON(github.event.repository.private) == 'false' && 'ubuntu-latest') || fromJSON(format('["self-hosted", "{0}"]', inputs.ci_label)) }}
     env:
       FORCE_COLOR: 3
