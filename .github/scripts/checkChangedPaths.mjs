@@ -21,7 +21,8 @@ const cases = [
   ['no patterns', { paths: '[]', paths_ignore: '[]' }, { files: [docs] }, 'false'],
   ['the longest complete list', docsOnly, { files: Array.from({ length: 299 }, () => docs) }, 'true'],
   ['a possibly truncated list', docsOnly, { files: Array.from({ length: 300 }, () => docs) }, 'false'],
-  ['no difference from the base', docsOnly, { files: [] }, 'false'],
+  ['a change and its revert', docsOnly, { files: [] }, 'true'],
+  ['a head that the base already contains', docsOnly, { ahead_by: 0, files: [] }, 'false'],
   ['a response without files', docsOnly, {}, 'false'],
   ['an API failure', docsOnly, undefined, 'false'],
 ];
@@ -29,7 +30,7 @@ const cases = [
 let body;
 const server = Bun.serve({
   port: 0,
-  fetch: () => (body ? Response.json(body) : new Response('unavailable', { status: 503 })),
+  fetch: () => (body ? Response.json({ ahead_by: 1, ...body }) : new Response('unavailable', { status: 503 })),
 });
 await fs.mkdir('.tmp', { recursive: true });
 const root = await fs.mkdtemp(path.resolve('.tmp/changed-paths-'));

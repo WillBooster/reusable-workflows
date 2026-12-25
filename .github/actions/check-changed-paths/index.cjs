@@ -52,11 +52,11 @@ async function fetchChangedFiles() {
     signal: AbortSignal.timeout(30_000),
   });
   assert.ok(response.ok, `the compare API responded with ${response.status}`);
-  const { files } = await response.json();
+  const { ahead_by, files } = await response.json();
   assert.ok(files.length < MAX_COMPARED_FILES, 'the list of files may be truncated');
   // The base branch already contains the head once the pull request is merged, which says nothing
   // about whether the tests ever ran for it.
-  assert.ok(files.length > 0, 'the head does not differ from the base');
+  assert.ok(ahead_by > 0, 'the base already contains the head');
   return files.flatMap((file) => (file.previous_filename ? [file.filename, file.previous_filename] : [file.filename]));
 }
 
