@@ -1,4 +1,4 @@
-// Generated from micromatch@4.0.8 and its dependencies. Do not edit; regenerate in an empty directory with:
+// Do not edit the code below the license; replace it with the output of these commands in an empty directory:
 //   bun init -y && bun add --exact --ignore-scripts --linker hoisted micromatch@4.0.8
 //   bun build node_modules/micromatch/index.js --target=node --format=cjs --outfile=micromatch.cjs
 /*!
@@ -24,8 +24,10 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
  * THE SOFTWARE.
  *
- * The license above also covers the bundled braces, fill-range, is-number, picomatch, and to-regex-range,
- * Copyright (c) 2014-present, Jon Schlinkert.
+ * The license above also covers the bundled dependencies of micromatch:
+ * braces, fill-range, is-number: Copyright (c) 2014-present, Jon Schlinkert.
+ * picomatch: Copyright (c) 2017-present, Jon Schlinkert.
+ * to-regex-range: Copyright (c) 2015-present, Jon Schlinkert.
  */
 'use strict';
 var __commonJS = (cb, mod) => () => (mod || cb((mod = { exports: {} }).exports, mod), mod.exports);
