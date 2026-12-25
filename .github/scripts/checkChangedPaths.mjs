@@ -24,11 +24,14 @@ const cases = [
   ['a change and its revert', docsOnly, { files: [] }, 'true'],
   ['a merge base with only ignored files since a success', docsOnly, { files: [docs] }, 'true', ['code-tree']],
   ['a merge base with untested code', docsOnly, { files: [docs] }, 'false', ['initial-tree']],
+  ['only ignored files since a success of the pull request', docsOnly, { files: [docs] }, 'true', ['previous-tree']],
   ['a response without files', docsOnly, {}, 'false'],
   ['an API failure', docsOnly, undefined, 'false'],
 ];
 
-const baseCommits = {
+const commits = {
+  head: { files: [docs], parents: [{ sha: 'previous' }] },
+  previous: { files: [docs], parents: [{ sha: 'docs' }] },
   docs: { files: [docs], parents: [{ sha: 'code' }] },
   code: { files: [code], parents: [{ sha: 'initial' }] },
 };
@@ -42,7 +45,7 @@ const server = Bun.serve({
         ? Response.json({ merge_base_commit: { sha: 'docs' }, ...comparison })
         : new Response('unavailable', { status: 503 }),
     '/repos/owner/repo/commits/:sha': ({ params: { sha } }) =>
-      Response.json({ commit: { tree: { sha: `${sha}-tree` } }, ...baseCommits[sha] }),
+      Response.json({ commit: { tree: { sha: `${sha}-tree` } }, ...commits[sha] }),
     '/repos/owner/repo/actions/runs/1': Response.json({ workflow_id: 2 }),
     '/repos/owner/repo/actions/workflows/2/runs': () =>
       Response.json({ workflow_runs: successfulTrees.map((tree_id) => ({ head_commit: { tree_id } })) }),

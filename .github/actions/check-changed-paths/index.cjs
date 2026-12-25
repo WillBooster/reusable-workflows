@@ -36,8 +36,11 @@ async function canSkip(paths, pathsIgnore) {
     }
     // A skipped run counts as a success of its tree, which lets later runs of the same tree skip the
     // tests too, e.g., the push that merges this pull request. It must not vouch for untested code.
-    if (!(await isTested(comparison.merge_base_commit.sha, paths, pathsIgnore))) {
-      console.log('Run the tests because they have not succeeded for the merge base.');
+    if (
+      !(await isTested(comparison.merge_base_commit.sha, paths, pathsIgnore)) &&
+      !(await isTested(getInput('head'), paths, pathsIgnore))
+    ) {
+      console.log('Run the tests because they have not succeeded for the code that the pull request is based on.');
       return false;
     }
     console.log('Skip the tests because the pull request changes no file that needs them.');

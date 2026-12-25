@@ -80,7 +80,7 @@ jobs:
           paths: ${{ github.event_name == 'pull_request' && '[]' || inputs.paths }}
       - if: ${{ !inputs.no_skip && github.event_name == 'pull_request' && steps.skip_check.outputs.should_skip != 'true' }}
         id: changed_paths
-        uses: WillBooster/reusable-workflows/.github/actions/check-changed-paths@836d6edaab14694268ce060d4a1e19436481860e
+        uses: WillBooster/reusable-workflows/.github/actions/check-changed-paths@64d5c1443fc63dd3dd33c90eb9c9f22c8e3c880b
         with:
           base: ${{ github.base_ref }}
           head: ${{ github.event.pull_request.head.sha }}
