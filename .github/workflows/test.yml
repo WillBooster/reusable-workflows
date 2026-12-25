@@ -65,7 +65,7 @@ jobs:
     if: ${{ !inputs.target_organization || github.repository_owner == inputs.target_organization }}
     runs-on: ${{ (inputs.runs_on && (toJSON(github.event.repository.private) == 'false' || (startsWith(inputs.runs_on, '[') && contains(fromJSON(inputs.runs_on), 'self-hosted'))) && fromJSON(inputs.runs_on)) || (toJSON(github.event.repository.private) == 'false' && 'ubuntu-latest') || fromJSON('["self-hosted", "medium"]') }}
     outputs:
-      should_skip: ${{ steps.skip_check.outputs.should_skip }}
+      should_skip: ${{ steps.skip_check.outputs.should_skip == 'true' || steps.changed_paths.outputs.should_skip == 'true' }}
     steps:
       # GitHub's Branch Protection and Rulesets require job running, so we should not skip entier jobs.
       - if: ${{ !inputs.no_skip }}
@@ -74,6 +74,16 @@ jobs:
         with:
           cancel_others: false
           skip_after_successful_duplicate: true
+          paths_ignore: ${{ inputs.paths_ignore }}
+          paths: ${{ inputs.paths }}
+      # The step above applies the patterns to each commit, so it runs the tests for files that merging
+      # the default branch brought into a pull request.
+      - if: ${{ !inputs.no_skip && github.event_name == 'pull_request' && steps.skip_check.outputs.should_skip != 'true' }}
+        id: changed_paths
+        uses: WillBooster/reusable-workflows/.github/actions/check-changed-paths@main
+        with:
+          base: ${{ github.base_ref }}
+          head: ${{ github.event.pull_request.head.sha }}
           paths_ignore: ${{ inputs.paths_ignore }}
           paths: ${{ inputs.paths }}
   detect-node-version-matrix:
@@ -176,8 +186,6 @@ jobs:
         uses: fkirc/skip-duplicate-actions@68d9818f695f5790eaca026a4c1531c4985ccc4b # v5.3.3
         with:
           cancel_others: true
-          paths_ignore: ${{ inputs.paths_ignore }}
-          paths: ${{ inputs.paths }}
       - name: Clear stale Git state left by a crashed or cancelled previous run
         uses: WillBooster/reusable-workflows/.github/actions/clear-stale-skip-worktree@main
       # Fork pull-request code must never execute on persistent self-hosted runners: dependency

@@ -1,0 +1,89 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+
+const docs = { filename: 'docs/guide.md' };
+const code = { filename: 'src/index.ts' };
+const docsOnly = { paths_ignore: '["docs/**"]' };
+const codeOnly = { paths: '["src/**"]' };
+
+const cases = [
+  ['only ignored files', docsOnly, { files: [docs] }, 'true'],
+  ['an ignored and an unignored file', docsOnly, { files: [docs, code] }, 'false'],
+  ['no file matching paths', codeOnly, { files: [docs] }, 'true'],
+  ['a file matching paths', codeOnly, { files: [docs, code] }, 'false'],
+  ['only ignored files that match paths', { ...docsOnly, paths: '["**"]' }, { files: [docs] }, 'true'],
+  ['a file moved out of the code', docsOnly, { files: [{ ...docs, previous_filename: 'src/guide.md' }] }, 'false'],
+  ['a file moved out of paths', codeOnly, { files: [{ ...docs, previous_filename: 'src/guide.md' }] }, 'false'],
+  ['a dotfile', { paths_ignore: '["**/*.md"]' }, { files: [{ filename: '.github/a/.b.md' }] }, 'true'],
+  ['a brace pattern', { paths_ignore: '["{.github,docs}/**/*.md"]' }, { files: [docs] }, 'true'],
+  ['no patterns', { paths: '[]', paths_ignore: '[]' }, { files: [docs] }, 'false'],
+  ['the longest complete list', docsOnly, { files: Array.from({ length: 299 }, () => docs) }, 'true'],
+  ['a possibly truncated list', docsOnly, { files: Array.from({ length: 300 }, () => docs) }, 'false'],
+  ['a change and its revert', docsOnly, { files: [] }, 'true'],
+  ['a merge base with only ignored files since a success', docsOnly, { files: [docs] }, 'true', ['code-tree']],
+  ['a merge base with untested code', docsOnly, { files: [docs] }, 'false', ['initial-tree']],
+  ['a response without files', docsOnly, {}, 'false'],
+  ['an API failure', docsOnly, undefined, 'false'],
+];
+
+const commits = {
+  docs: { files: [docs], parents: [{ sha: 'code' }] },
+  code: { files: [code], parents: [{ sha: 'initial' }] },
+};
+let comparison;
+let successfulTrees;
+const server = Bun.serve({
+  port: 0,
+  routes: {
+    '/repos/owner/repo/compare/:range': () =>
+      comparison
+        ? Response.json({ merge_base_commit: { sha: 'docs' }, ...comparison })
+        : new Response('unavailable', { status: 503 }),
+    '/repos/owner/repo/commits/:sha': ({ params: { sha } }) =>
+      Response.json({ commit: { tree: { sha: `${sha}-tree` } }, ...commits[sha] }),
+    '/repos/owner/repo/actions/runs/1': Response.json({ workflow_id: 2 }),
+    '/repos/owner/repo/actions/workflows/2/runs': () =>
+      Response.json({ workflow_runs: successfulTrees.map((tree_id) => ({ head_commit: { tree_id } })) }),
+  },
+});
+await fs.mkdir('.tmp', { recursive: true });
+const root = await fs.mkdtemp(path.resolve('.tmp/changed-paths-'));
+try {
+  for (const [name, patterns, response, expected, trees = ['docs-tree']] of cases) {
+    comparison = response;
+    successfulTrees = trees;
+    const { code: exitCode, output } = await runAction(patterns);
+    assert.equal(exitCode, 0, name);
+    assert.equal(output, `should_skip=${expected}\n`, name);
+  }
+  assert.notEqual((await runAction({ paths_ignore: 'docs/**' })).code, 0, 'Malformed patterns must fail the job');
+  console.log(`Checked the decision to skip tests for ${cases.length} pull request diffs.`);
+} finally {
+  await server.stop(true);
+  await fs.rm(root, { recursive: true, force: true });
+}
+
+async function runAction(patterns) {
+  const outputPath = path.join(root, 'output');
+  await fs.writeFile(outputPath, '');
+  const child = spawn('node', ['.github/actions/check-changed-paths/index.cjs'], {
+    env: {
+      ...process.env,
+      GITHUB_API_URL: server.url.origin,
+      GITHUB_OUTPUT: outputPath,
+      GITHUB_REPOSITORY: 'owner/repo',
+      GITHUB_RUN_ID: '1',
+      GITHUB_STEP_SUMMARY: path.join(root, 'summary'),
+      INPUT_BASE: 'main',
+      INPUT_HEAD: 'head',
+      INPUT_PATHS: patterns.paths ?? '[]',
+      INPUT_PATHS_IGNORE: patterns.paths_ignore ?? '[]',
+      INPUT_TOKEN: 'token',
+    },
+    stdio: 'ignore',
+  });
+  const code = await new Promise((resolve) => child.on('close', resolve));
+  return { code, output: await fs.readFile(outputPath, 'utf8') };
+}
