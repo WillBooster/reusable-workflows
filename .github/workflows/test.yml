@@ -119,7 +119,9 @@ jobs:
     steps:
       - if: ${{ runner.environment == 'self-hosted' }}
         run: if [[ ! $(docker ps) ]]; then sudo reboot; fi
+      # An API failure that made `pre` fail also fails this action, and the tests must still run then.
       - uses: fkirc/skip-duplicate-actions@68d9818f695f5790eaca026a4c1531c4985ccc4b # v5.3.3
+        continue-on-error: true
         with:
           cancel_others: true
       - name: Clear stale Git state left by a crashed or cancelled previous run
