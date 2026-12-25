@@ -5,8 +5,9 @@ const fs = require('node:fs');
 
 const micromatch = require('./micromatch.cjs');
 
-// The compare API returns at most this many files and does not tell whether it left any out.
-const MAX_COMPARED_FILES = 300;
+// The compare and commit APIs return at most this many files at once.
+const MAX_FILES = 300;
+const MAX_COMMITS = 20;
 
 main();
 
@@ -28,23 +29,21 @@ function parsePatterns(name) {
 
 async function canSkip(paths, pathsIgnore) {
   try {
-    const { files, mergeBase } = await fetchDifference();
-    // The same options as fkirc/skip-duplicate-actions, which judges the other events.
-    const options = { dot: true };
-    const unignoredFiles = pathsIgnore.length > 0 ? micromatch.not(files, pathsIgnore, options) : files;
-    const matchedFiles = paths.length > 0 ? micromatch(files, paths, options) : files;
-    console.log(`Changed files:\n${files.join('\n')}`);
-    if (unignoredFiles.length > 0 && matchedFiles.length > 0) {
-      console.log('Run the tests because of the changed files.');
+    const comparison = await fetchApi(`compare/${encodeURIComponent(getInput('base'))}...${getInput('head')}`);
+    if (needsTests(comparison.files, paths, pathsIgnore)) {
+      console.log('Run the tests because of the files that the pull request changes.');
       return false;
     }
     // A skipped run counts as a success of its tree, which lets later runs of the same tree skip the
     // tests too, e.g., the push that merges this pull request. It must not vouch for untested code.
-    if (!(await hasSuccessfulRun(mergeBase))) {
-      console.log(`Run the tests because the merge base ${mergeBase.sha} has no successful run.`);
+    if (
+      !(await isTested(comparison.merge_base_commit.sha, paths, pathsIgnore)) &&
+      !(await isTested(getInput('head'), paths, pathsIgnore))
+    ) {
+      console.log('Run the tests because they have not succeeded for the code that the pull request is based on.');
       return false;
     }
-    console.log('Skip the tests because no changed file needs them.');
+    console.log('Skip the tests because the pull request changes no file that needs them.');
     return true;
   } catch (error) {
     console.log(`::warning::Run the tests because the changes could not be judged: ${error.message}`);
@@ -52,30 +51,36 @@ async function canSkip(paths, pathsIgnore) {
   }
 }
 
-async function fetchDifference() {
-  const comparison = await fetchApi(`compare/${encodeURIComponent(getInput('base'))}...${getInput('head')}`);
-  const { files, merge_base_commit: mergeBase } = comparison;
-  assert.ok(files.length < MAX_COMPARED_FILES, 'the list of files may be truncated');
-  return {
-    files: files.flatMap((file) =>
-      file.previous_filename ? [file.filename, file.previous_filename] : [file.filename]
-    ),
-    mergeBase,
+/** Judges a commit as skip-duplicate-actions does for a push: skippable changes keep an earlier success valid. */
+async function isTested(headSha, paths, pathsIgnore) {
+  const { workflow_id } = await fetchApi(`actions/runs/${process.env.GITHUB_RUN_ID}`);
+  const fetchTestedTrees = async (query) => {
+    const { workflow_runs } = await fetchApi(`actions/workflows/${workflow_id}/runs?status=success&${query}`);
+    return workflow_runs.map((run) => run.head_commit?.tree_id);
   };
+  // These include runs of other commits with the same tree, e.g., the head of a pull request merged
+  // by squashing. The runs of a commit itself may be older than them.
+  const latestTestedTrees = await fetchTestedTrees('per_page=100');
+
+  let sha = headSha;
+  for (let i = 0; sha && i < MAX_COMMITS; i++) {
+    const { commit, files, parents } = await fetchApi(`commits/${sha}`);
+    const testedTrees = [...latestTestedTrees, ...(await fetchTestedTrees(`head_sha=${sha}`))];
+    if (testedTrees.includes(commit.tree.sha)) return true;
+    if (needsTests(files, paths, pathsIgnore)) return false;
+    sha = parents[0]?.sha;
+  }
+  return false;
 }
 
-async function hasSuccessfulRun(commit) {
-  const { workflow_id } = await fetchApi(`actions/runs/${process.env.GITHUB_RUN_ID}`);
-  // The latest runs include those of other commits with the same tree, e.g., the head of a pull
-  // request merged by squashing; the runs of the commit itself may be older than them.
-  const responses = await Promise.all(
-    ['per_page=100', `head_sha=${commit.sha}`].map((query) =>
-      fetchApi(`actions/workflows/${workflow_id}/runs?status=success&${query}`)
-    )
-  );
-  return responses
-    .flatMap((response) => response.workflow_runs)
-    .some((run) => run.head_commit?.tree_id === commit.commit.tree.sha);
+function needsTests(files, paths, pathsIgnore) {
+  assert.ok(files.length < MAX_FILES, 'the list of files may be truncated');
+  const names = files.flatMap((file) => [file.filename, file.previous_filename ?? file.filename]);
+  // The same options as skip-duplicate-actions, which judges the other events.
+  const options = { dot: true };
+  const isIgnored = pathsIgnore.length > 0 && micromatch.not(names, pathsIgnore, options).length === 0;
+  const isUnmatched = paths.length > 0 && micromatch(names, paths, options).length === 0;
+  return !isIgnored && !isUnmatched;
 }
 
 async function fetchApi(path) {

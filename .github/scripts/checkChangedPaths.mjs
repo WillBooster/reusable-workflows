@@ -22,11 +22,19 @@ const cases = [
   ['the longest complete list', docsOnly, { files: Array.from({ length: 299 }, () => docs) }, 'true'],
   ['a possibly truncated list', docsOnly, { files: Array.from({ length: 300 }, () => docs) }, 'false'],
   ['a change and its revert', docsOnly, { files: [] }, 'true'],
-  ['a merge base whose tests did not succeed', docsOnly, { files: [docs] }, 'false', ['other-tree']],
+  ['a merge base with only ignored files since a success', docsOnly, { files: [docs] }, 'true', ['code-tree']],
+  ['a merge base with untested code', docsOnly, { files: [docs] }, 'false', ['initial-tree']],
+  ['only ignored files since a success of the pull request', docsOnly, { files: [docs] }, 'true', ['previous-tree']],
   ['a response without files', docsOnly, {}, 'false'],
   ['an API failure', docsOnly, undefined, 'false'],
 ];
 
+const commits = {
+  head: { files: [docs], parents: [{ sha: 'previous' }] },
+  previous: { files: [docs], parents: [{ sha: 'docs' }] },
+  docs: { files: [docs], parents: [{ sha: 'code' }] },
+  code: { files: [code], parents: [{ sha: 'initial' }] },
+};
 let comparison;
 let successfulTrees;
 const server = Bun.serve({
@@ -34,8 +42,10 @@ const server = Bun.serve({
   routes: {
     '/repos/owner/repo/compare/:range': () =>
       comparison
-        ? Response.json({ merge_base_commit: { sha: 'base', commit: { tree: { sha: 'base-tree' } } }, ...comparison })
+        ? Response.json({ merge_base_commit: { sha: 'docs' }, ...comparison })
         : new Response('unavailable', { status: 503 }),
+    '/repos/owner/repo/commits/:sha': ({ params: { sha } }) =>
+      Response.json({ commit: { tree: { sha: `${sha}-tree` } }, ...commits[sha] }),
     '/repos/owner/repo/actions/runs/1': Response.json({ workflow_id: 2 }),
     '/repos/owner/repo/actions/workflows/2/runs': () =>
       Response.json({ workflow_runs: successfulTrees.map((tree_id) => ({ head_commit: { tree_id } })) }),
@@ -44,7 +54,7 @@ const server = Bun.serve({
 await fs.mkdir('.tmp', { recursive: true });
 const root = await fs.mkdtemp(path.resolve('.tmp/changed-paths-'));
 try {
-  for (const [name, patterns, response, expected, trees = ['base-tree']] of cases) {
+  for (const [name, patterns, response, expected, trees = ['docs-tree']] of cases) {
     comparison = response;
     successfulTrees = trees;
     const { code: exitCode, output } = await runAction(patterns);
