@@ -75,6 +75,7 @@ async function runAction(patterns) {
       GITHUB_OUTPUT: outputPath,
       GITHUB_REPOSITORY: 'owner/repo',
       GITHUB_RUN_ID: '1',
+      GITHUB_STEP_SUMMARY: path.join(root, 'summary'),
       INPUT_BASE: 'main',
       INPUT_HEAD: 'head',
       INPUT_PATHS: patterns.paths ?? '[]',
