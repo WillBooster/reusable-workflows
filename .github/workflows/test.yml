@@ -63,7 +63,9 @@ jobs:
   pre:
     # To avoid testing on synced (mirrored) repos.
     if: ${{ !inputs.target_organization || github.repository_owner == inputs.target_organization }}
-    runs-on: ${{ (inputs.runs_on && (toJSON(github.event.repository.private) == 'false' || (startsWith(inputs.runs_on, '[') && contains(fromJSON(inputs.runs_on), 'self-hosted'))) && fromJSON(inputs.runs_on)) || (toJSON(github.event.repository.private) == 'false' && 'ubuntu-latest') || fromJSON('["self-hosted", "medium"]') }}
+    # `small` includes runners whose old OS cannot run mise.toml tools such as fnox, so this job may
+    # use only JavaScript actions, which run on the Node bundled with the runner.
+    runs-on: ${{ (inputs.runs_on && (toJSON(github.event.repository.private) == 'false' || (startsWith(inputs.runs_on, '[') && contains(fromJSON(inputs.runs_on), 'self-hosted'))) && fromJSON(inputs.runs_on)) || (toJSON(github.event.repository.private) == 'false' && 'ubuntu-latest') || fromJSON('["self-hosted", "small"]') }}
     outputs:
       should_skip: ${{ steps.skip_check.outputs.should_skip == 'true' || steps.changed_paths.outputs.should_skip == 'true' }}
     steps:
