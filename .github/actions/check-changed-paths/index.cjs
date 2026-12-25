@@ -5,7 +5,7 @@ const fs = require('node:fs');
 
 const micromatch = require('./micromatch.cjs');
 
-// The compare and commit APIs return at most this many files at once.
+// The compare and commit APIs return at most this many files at once, so such a list may be truncated.
 const MAX_FILES = 300;
 const MAX_COMMITS = 20;
 
@@ -74,7 +74,7 @@ async function isTested(headSha, paths, pathsIgnore) {
 }
 
 function needsTests(files, paths, pathsIgnore) {
-  assert.ok(files.length < MAX_FILES, 'the list of files may be truncated');
+  if (files.length >= MAX_FILES) return true;
   const names = files.flatMap((file) => [file.filename, file.previous_filename ?? file.filename]);
   // The same options as skip-duplicate-actions, which judges the other events.
   const options = { dot: true };
