@@ -46,7 +46,16 @@ for (const file of fs.readdirSync('.github/workflows').filter((name) => name.end
         }
       }
     }
-    if ('runs_on' in defaults) {
+    if (name === 'pre') {
+      for (const ci_label of ['medium', 'large']) {
+        for (const runs_on of ['', '["self-hosted","macOS","large"]']) {
+          const inputs = { ci_label, runs_on };
+          const message = `${file}:${name} depends on ${JSON.stringify(inputs)}`;
+          assert.deepEqual(evaluate(true, inputs), ['self-hosted', 'small'], message);
+          assert.equal(evaluate(false, inputs), 'ubuntu-latest', message);
+        }
+      }
+    } else if ('runs_on' in defaults) {
       const labels = ['self-hosted', 'macOS', 'custom-pool'];
       assert.deepEqual(
         evaluate(true, { runs_on: JSON.stringify(labels) }),
