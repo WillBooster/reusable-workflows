@@ -1,8 +1,9 @@
 name: Check changed paths
 description: >-
   Decide from the files that differ between the merge base and the head of a pull request whether its
-  tests can be skipped. Never skips when the complete list of those files is unavailable. Requires a
-  job token with contents: read.
+  tests can be skipped. Never skips when the complete list of those files is unavailable, or when the
+  calling workflow has no successful run for the tree of the merge base. Requires a job token with
+  actions: read and contents: read.
 inputs:
   base:
     description: Base branch of the pull request.

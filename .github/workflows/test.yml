@@ -66,13 +66,6 @@ jobs:
     runs-on: ${{ (inputs.runs_on && (toJSON(github.event.repository.private) == 'false' || (startsWith(inputs.runs_on, '[') && contains(fromJSON(inputs.runs_on), 'self-hosted'))) && fromJSON(inputs.runs_on)) || (toJSON(github.event.repository.private) == 'false' && 'ubuntu-latest') || fromJSON('["self-hosted", "medium"]') }}
     outputs:
       should_skip: ${{ steps.skip_check.outputs.should_skip == 'true' || steps.changed_paths.outputs.should_skip == 'true' }}
-    env:
-      # skip-duplicate-actions applies the path patterns to each commit, so merging the default
-      # branch into a pull request would run the tests for files the pull request does not change.
-      # Pull requests into other branches keep that behavior: skipping one stacked on an unmerged
-      # branch would mark a tree holding that branch's untested code as successful, and the
-      # same-tree rule would then skip the tests of the pull request that introduces the code.
-      USES_PULL_REQUEST_DIFF: ${{ github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch }}
     steps:
       # GitHub's Branch Protection and Rulesets require job running, so we should not skip entier jobs.
       - if: ${{ !inputs.no_skip }}
@@ -81,9 +74,11 @@ jobs:
         with:
           cancel_others: false
           skip_after_successful_duplicate: true
-          paths_ignore: ${{ env.USES_PULL_REQUEST_DIFF == 'true' && '[]' || inputs.paths_ignore }}
-          paths: ${{ env.USES_PULL_REQUEST_DIFF == 'true' && '[]' || inputs.paths }}
-      - if: ${{ !inputs.no_skip && env.USES_PULL_REQUEST_DIFF == 'true' && steps.skip_check.outputs.should_skip != 'true' }}
+          # This action applies the patterns to each commit, so merging the default branch into a pull
+          # request would run the tests for files the pull request does not change.
+          paths_ignore: ${{ github.event_name == 'pull_request' && '[]' || inputs.paths_ignore }}
+          paths: ${{ github.event_name == 'pull_request' && '[]' || inputs.paths }}
+      - if: ${{ !inputs.no_skip && github.event_name == 'pull_request' && steps.skip_check.outputs.should_skip != 'true' }}
         id: changed_paths
         uses: WillBooster/reusable-workflows/.github/actions/check-changed-paths@main
         with:

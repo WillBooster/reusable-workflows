@@ -22,21 +22,31 @@ const cases = [
   ['the longest complete list', docsOnly, { files: Array.from({ length: 299 }, () => docs) }, 'true'],
   ['a possibly truncated list', docsOnly, { files: Array.from({ length: 300 }, () => docs) }, 'false'],
   ['a change and its revert', docsOnly, { files: [] }, 'true'],
-  ['a head that the base already contains', docsOnly, { ahead_by: 0, files: [] }, 'false'],
+  ['a merge base whose tests did not succeed', docsOnly, { files: [docs] }, 'false', ['other-tree']],
   ['a response without files', docsOnly, {}, 'false'],
   ['an API failure', docsOnly, undefined, 'false'],
 ];
 
-let body;
+let comparison;
+let successfulTrees;
 const server = Bun.serve({
   port: 0,
-  fetch: () => (body ? Response.json({ ahead_by: 1, ...body }) : new Response('unavailable', { status: 503 })),
+  routes: {
+    '/repos/owner/repo/compare/:range': () =>
+      comparison
+        ? Response.json({ merge_base_commit: { sha: 'base', commit: { tree: { sha: 'base-tree' } } }, ...comparison })
+        : new Response('unavailable', { status: 503 }),
+    '/repos/owner/repo/actions/runs/1': Response.json({ workflow_id: 2 }),
+    '/repos/owner/repo/actions/workflows/2/runs': () =>
+      Response.json({ workflow_runs: successfulTrees.map((tree_id) => ({ head_commit: { tree_id } })) }),
+  },
 });
 await fs.mkdir('.tmp', { recursive: true });
 const root = await fs.mkdtemp(path.resolve('.tmp/changed-paths-'));
 try {
-  for (const [name, patterns, response, expected] of cases) {
-    body = response;
+  for (const [name, patterns, response, expected, trees = ['base-tree']] of cases) {
+    comparison = response;
+    successfulTrees = trees;
     const { code: exitCode, output } = await runAction(patterns);
     assert.equal(exitCode, 0, name);
     assert.equal(output, `should_skip=${expected}\n`, name);
@@ -57,6 +67,7 @@ async function runAction(patterns) {
       GITHUB_API_URL: server.url.origin,
       GITHUB_OUTPUT: outputPath,
       GITHUB_REPOSITORY: 'owner/repo',
+      GITHUB_RUN_ID: '1',
       INPUT_BASE: 'main',
       INPUT_HEAD: 'head',
       INPUT_PATHS: patterns.paths ?? '[]',

@@ -27,37 +27,65 @@ function parsePatterns(name) {
 }
 
 async function canSkip(paths, pathsIgnore) {
-  let files;
   try {
-    files = await fetchChangedFiles();
+    const { files, mergeBase } = await fetchDifference();
+    // The same options as fkirc/skip-duplicate-actions, which judges the other events.
+    const options = { dot: true };
+    const unignoredFiles = pathsIgnore.length > 0 ? micromatch.not(files, pathsIgnore, options) : files;
+    const matchedFiles = paths.length > 0 ? micromatch(files, paths, options) : files;
+    console.log(`Changed files:\n${files.join('\n')}`);
+    if (unignoredFiles.length > 0 && matchedFiles.length > 0) {
+      console.log('Run the tests because of the changed files.');
+      return false;
+    }
+    // A skipped run counts as a success of its tree, which lets later runs of the same tree skip the
+    // tests too, e.g., the push that merges this pull request. It must not vouch for untested code.
+    if (!(await hasSuccessfulRun(mergeBase))) {
+      console.log(`Run the tests because the merge base ${mergeBase.sha} has no successful run.`);
+      return false;
+    }
+    console.log('Skip the tests because no changed file needs them.');
+    return true;
   } catch (error) {
-    console.log(`::warning::Run the tests because the changed files are unavailable: ${error.message}`);
+    console.log(`::warning::Run the tests because the changes could not be judged: ${error.message}`);
     return false;
   }
-
-  // The same options as fkirc/skip-duplicate-actions, which judges the other events.
-  const options = { dot: true };
-  const unignoredFiles = pathsIgnore.length > 0 ? micromatch.not(files, pathsIgnore, options) : files;
-  const matchedFiles = paths.length > 0 ? micromatch(files, paths, options) : files;
-  const shouldSkip = unignoredFiles.length === 0 || matchedFiles.length === 0;
-  console.log(`${shouldSkip ? 'Skip' : 'Run'} the tests for the changed files:\n${files.join('\n')}`);
-  return shouldSkip;
 }
 
-async function fetchChangedFiles() {
+async function fetchDifference() {
+  const comparison = await fetchApi(`compare/${encodeURIComponent(getInput('base'))}...${getInput('head')}`);
+  const { files, merge_base_commit: mergeBase } = comparison;
+  assert.ok(files.length < MAX_COMPARED_FILES, 'the list of files may be truncated');
+  return {
+    files: files.flatMap((file) =>
+      file.previous_filename ? [file.filename, file.previous_filename] : [file.filename]
+    ),
+    mergeBase,
+  };
+}
+
+async function hasSuccessfulRun(commit) {
+  const { workflow_id } = await fetchApi(`actions/runs/${process.env.GITHUB_RUN_ID}`);
+  // The latest runs include those of other commits with the same tree, e.g., the head of a pull
+  // request merged by squashing; the runs of the commit itself may be older than them.
+  const responses = await Promise.all(
+    ['per_page=100', `head_sha=${commit.sha}`].map((query) =>
+      fetchApi(`actions/workflows/${workflow_id}/runs?status=success&${query}`)
+    )
+  );
+  return responses
+    .flatMap((response) => response.workflow_runs)
+    .some((run) => run.head_commit?.tree_id === commit.commit.tree.sha);
+}
+
+async function fetchApi(path) {
   const { GITHUB_API_URL, GITHUB_REPOSITORY } = process.env;
-  const range = `${encodeURIComponent(getInput('base'))}...${getInput('head')}`;
-  const response = await fetch(`${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/compare/${range}`, {
+  const response = await fetch(`${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/${path}`, {
     headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${getInput('token')}` },
     signal: AbortSignal.timeout(30_000),
   });
-  assert.ok(response.ok, `the compare API responded with ${response.status}`);
-  const { ahead_by, files } = await response.json();
-  assert.ok(files.length < MAX_COMPARED_FILES, 'the list of files may be truncated');
-  // The base branch already contains the head once the pull request is merged, which says nothing
-  // about whether the tests ever ran for it.
-  assert.ok(ahead_by > 0, 'the base already contains the head');
-  return files.flatMap((file) => (file.previous_filename ? [file.filename, file.previous_filename] : [file.filename]));
+  assert.ok(response.ok, `${path} responded with ${response.status}`);
+  return response.json();
 }
 
 function getInput(name) {
