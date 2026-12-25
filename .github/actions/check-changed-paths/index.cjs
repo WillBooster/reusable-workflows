@@ -65,8 +65,9 @@ async function isTested(headSha, paths, pathsIgnore) {
   let sha = headSha;
   for (let i = 0; sha && i < MAX_COMMITS; i++) {
     const { commit, files, parents } = await fetchApi(`commits/${sha}`);
-    const testedTrees = [...latestTestedTrees, ...(await fetchTestedTrees(`head_sha=${sha}`))];
-    if (testedTrees.includes(commit.tree.sha)) return true;
+    const treeSha = commit.tree.sha;
+    if (latestTestedTrees.includes(treeSha) || (await fetchTestedTrees(`head_sha=${sha}`)).includes(treeSha))
+      return true;
     if (needsTests(files, paths, pathsIgnore)) return false;
     sha = parents[0]?.sha;
   }
