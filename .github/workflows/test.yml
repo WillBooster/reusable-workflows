@@ -85,7 +85,7 @@ jobs:
           paths: ${{ env.USES_PULL_REQUEST_DIFF == 'true' && '[]' || inputs.paths }}
       - if: ${{ !inputs.no_skip && env.USES_PULL_REQUEST_DIFF == 'true' && steps.skip_check.outputs.should_skip != 'true' }}
         id: changed_paths
-        uses: WillBooster/reusable-workflows/.github/actions/check-changed-paths@main
+        uses: WillBooster/reusable-workflows/.github/actions/check-changed-paths@495063bc685bf1b1ddf8d0f6e952ef4181ec49fa
         with:
           base: ${{ github.base_ref }}
           head: ${{ github.event.pull_request.head.sha }}
