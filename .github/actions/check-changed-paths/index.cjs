@@ -40,7 +40,10 @@ async function canSkip(paths, pathsIgnore) {
       console.log('Run the tests because they have not succeeded for the merge base.');
       return false;
     }
-    console.log('Skip the tests because the pull request changes no file that needs them.');
+    const decision = 'Skip the tests because the pull request changes no file that needs them.';
+    console.log(decision);
+    // The summary already shows the opposite decision, which skip-duplicate-actions made before.
+    fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n\n**${decision}**\n`);
     return true;
   } catch (error) {
     console.log(`::warning::Run the tests because the changes could not be judged: ${error.message}`);
