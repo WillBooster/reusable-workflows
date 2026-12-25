@@ -1,0 +1,30 @@
+name: Check changed paths
+description: >-
+  Decide from the files that differ between the merge base and the head of a pull request whether its
+  tests can be skipped. Never skips when the complete list of those files is unavailable. Requires a
+  job token with contents: read.
+inputs:
+  base:
+    description: Base branch of the pull request.
+    required: true
+  head:
+    description: Head commit of the pull request.
+    required: true
+  paths:
+    description: JSON array of path patterns; when non-empty, skip unless a changed file matches one of them.
+    default: '[]'
+    required: false
+  paths_ignore:
+    description: JSON array of path patterns; skip when every changed file matches one of them.
+    default: '[]'
+    required: false
+  token:
+    description: Token to read the repository with.
+    default: ${{ github.token }}
+    required: false
+outputs:
+  should_skip:
+    description: Whether the tests can be skipped ('true' or 'false').
+runs:
+  using: node24
+  main: index.cjs

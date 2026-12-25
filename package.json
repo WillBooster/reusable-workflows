@@ -14,7 +14,7 @@
     "prepare": "(bun lefthook install || true) && (test ! -f .lefthook/normalize-bun-lockfile.sh || bash .lefthook/normalize-bun-lockfile.sh)",
     "sync": "one-way-git-sync -v -i node_modules -i renovate.jsonc -d git@github.com:WillBoosterLab/reusable-workflows.git -b main",
     "sync-force": "bun run sync --force",
-    "test": "bun .github/scripts/checkRunnerPolicy.mjs && bun .github/scripts/checkTestOutput.mjs && bun .github/scripts/checkSemanticPrTitle.mjs",
+    "test": "bun .github/scripts/checkRunnerPolicy.mjs && bun .github/scripts/checkTestOutput.mjs && bun .github/scripts/checkSemanticPrTitle.mjs && bun .github/scripts/checkChangedPaths.mjs",
     "test/ci": "bun wb test-on-ci",
     "verify": "bun wb verify",
     "verify-full": "bun wb verify --full"
