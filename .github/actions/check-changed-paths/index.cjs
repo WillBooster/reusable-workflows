@@ -33,9 +33,9 @@ async function canSkip(paths, pathsIgnore) {
     const options = { dot: true };
     const unignoredFiles = pathsIgnore.length > 0 ? micromatch.not(files, pathsIgnore, options) : files;
     const matchedFiles = paths.length > 0 ? micromatch(files, paths, options) : files;
-    console.log(`Changed files:\n${files.join('\n')}`);
     if (unignoredFiles.length > 0 && matchedFiles.length > 0) {
-      console.log('Run the tests because of the changed files.');
+      // The names come from the pull request, and the runner would execute workflow commands in them.
+      console.log(`Run the tests because of the ${files.length} changed paths.`);
       return false;
     }
     // A skipped run counts as a success of its tree, which lets later runs of the same tree skip the
@@ -44,7 +44,7 @@ async function canSkip(paths, pathsIgnore) {
       console.log(`Run the tests because the merge base ${mergeBase.sha} has no successful run.`);
       return false;
     }
-    console.log('Skip the tests because no changed file needs them.');
+    console.log(`Skip the tests because none of the ${files.length} changed paths needs them.`);
     return true;
   } catch (error) {
     console.log(`::warning::Run the tests because the changes could not be judged: ${error.message}`);
