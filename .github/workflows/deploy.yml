@@ -30,7 +30,7 @@ on:
         required: false
         type: boolean
       health_check_path:
-        # Path appended to server_url for a post-deploy health check (e.g., /api/ping). Empty disables the check.
+        # Path appended to server_url, without its query and fragment, for a post-deploy health check (e.g., /api/ping). Empty disables the check.
         required: false
         type: string
       health_check_version:
@@ -490,7 +490,8 @@ jobs:
         run: |
           [[ -n "${HEALTH_CHECK_PATH:-}" ]] || { echo "::error::health_check_version requires health_check_path"; exit 1; }
           [[ -n "${SERVER_URL:-}" ]] || { echo "::error::health_check_path requires server_url"; exit 1; }
-          url="${SERVER_URL%/}/${HEALTH_CHECK_PATH#/}"
+          base_url="${SERVER_URL%%[?#]*}"
+          url="${base_url%/}/${HEALTH_CHECK_PATH#/}"
           # Poll with a wall-clock deadline: a freshly attached custom domain can take minutes to
           # resolve (each attempt fails fast under negative DNS caching), while a hanging endpoint
           # burns up to 10 s per attempt - the deadline bounds both cases at ~5 minutes.
