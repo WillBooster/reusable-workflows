@@ -333,6 +333,8 @@ jobs:
       # push that creates no run (e.g. [skip ci]) only defers this commit's release to the
       # next run: semantic-release does not release from a commit behind the branch head
       # anyway, and the next release includes every unreleased commit.
+      # Release tooling reads "Skipping the release: <branch> moved to <sha>" from the job's annotations to
+      # find the commit that takes over the release, so keep that part of the warning unchanged.
       - name: Check whether this run is stale
         id: stale-check
         # Branch-triggered runs only: a tag/dispatch ref has no refs/heads entry. A missing
