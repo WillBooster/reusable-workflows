@@ -21,7 +21,7 @@
   },
   "devDependencies": {
     "@actions/expressions": "0.3.62",
-    "@willbooster/wb": "24.6.0",
+    "@willbooster/wb": "25.1.2",
     "lefthook": "2.3.3",
     "one-way-git-sync": "6.0.57"
   }
