@@ -15,7 +15,11 @@ const cases = [
   ['a rejected change', { event: pullRequest, responses: ['rejected'] }, 1, rejected],
   ['a package that does not exist', { event: pullRequest, responses: ['not-found'] }, 0],
   ['an unsupported package', { event: pullRequest, responses: ['unsupported'] }, 0],
-  ['a transient failure that recovers', { event: pullRequest, responses: ['transient', 'none'] }, 0],
+  [
+    'a transient failure that recovers at the last resend',
+    { event: pullRequest, responses: ['transient', 'transient', 'transient', 'none'] },
+    0,
+  ],
   ['a transient failure before a rejection', { event: pullRequest, responses: ['transient', 'rejected'] }, 1, rejected],
   ['a transient failure that remains', { event: pullRequest, responses: ['transient'] }, 1, notInspected],
   ['an unreachable service', { event: pullRequest, responses: [] }, 1, /did not inspect .*the request failed/u],
