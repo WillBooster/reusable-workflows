@@ -55,9 +55,10 @@ await fs.mkdir('.tmp', { recursive: true });
 const root = await fs.mkdtemp(path.resolve('.tmp/crate-publish-age-'));
 try {
   for (const [name, fixture, allowed] of cases) {
-    const result = await runStep({ base: '1.0.0', head: '1.0.1', ...fixture });
+    const input = { base: '1.0.0', head: '1.0.1', ...fixture };
+    const result = await runStep(input);
     assert.equal(result.status, allowed ? 0 : 1, `${name}: ${result.stdout}${result.stderr}`);
-    assert.equal(/^::error::foo \S+ was published 1 day/m.test(result.stdout), !allowed, name);
+    assert.equal(result.stdout.startsWith(`::error::foo ${input.head} was published 1 day`), !allowed, name);
   }
   console.log(`Checked the publish age of a crate for ${cases.length} cases.`);
 } finally {
