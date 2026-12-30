@@ -60,26 +60,28 @@ for (const requestPath of fs
   .readdirSync(requestDir)
   .sort()
   .map((fileName) => path.join(requestDir, fileName))) {
-  const { failures, response, verdict } = inspect(requestPath);
-  console.log(response);
+  const { reason, response, verdict } = inspect(requestPath);
+  if (response) console.log(response);
 
   if (verdict === 'fail') {
     console.error(`pkg-preflight rejected dependency lockfile changes with verdict: ${verdict}`);
     process.exit(1);
   }
-  notInspected.push(...failures);
+  if (reason) notInspected.push(reason);
 }
-if (notInspected.length > 0) failAsNotInspected(`the inspection of ${notInspected.join(', ')} kept failing`);
+if (notInspected.length > 0) failAsNotInspected(notInspected.join('; '));
 
 function inspect(requestPath) {
   for (let resends = 0; ; resends += 1) {
-    const response = postRequest(requestPath);
+    const { error, response } = postRequest(requestPath);
+    if (error) return { reason: `the request failed: ${error.message}` };
     const { inspections, verdict } = JSON.parse(response).json;
     const failures = inspections
       .filter((inspection) => inspection.failureKind === 'transient')
       .map((inspection) => `${inspection.package.name}@${inspection.package.target.version}`);
-    if (verdict === 'fail' || failures.length === 0 || resends >= TransientFailureResends) {
-      return { failures, response, verdict };
+    if (verdict === 'fail' || failures.length === 0) return { response, verdict };
+    if (resends >= TransientFailureResends) {
+      return { reason: `the inspection of ${failures.join(', ')} kept failing`, response, verdict };
     }
     sleep(TransientFailureResendDelaySeconds);
   }
@@ -272,9 +274,9 @@ function postRequest(requestPath) {
       console.error(`pkg-preflight refused the request with HTTP status ${error.stdout}.`);
       process.exit(1);
     }
-    failAsNotInspected(`the request failed: ${error.message}`);
+    return { error };
   }
-  return fs.readFileSync(responsePath, 'utf8');
+  return { response: fs.readFileSync(responsePath, 'utf8') };
 }
 
 function readBaseFile(filePath) {
