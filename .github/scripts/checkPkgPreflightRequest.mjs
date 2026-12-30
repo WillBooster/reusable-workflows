@@ -37,7 +37,7 @@ const stubs = {
   show) echo '{}' ;;
 esac`,
   curl: `while [[ $# -gt 0 && "$1" != --output ]]; do shift; done
-[[ -s responses && $# -gt 1 ]] || { printf "$HTTP_STATUS"; exit 22; }
+[[ -s responses && $# -gt 1 ]] || { [[ "$*" == *"--write-out %{http_code}"* ]] && printf "$HTTP_STATUS"; exit 22; }
 head -n 1 responses > "$2"
 if [[ "$(wc -l < responses)" -gt 1 ]]; then sed 1d responses > rest; mv rest responses; fi`,
   sleep: ':',
