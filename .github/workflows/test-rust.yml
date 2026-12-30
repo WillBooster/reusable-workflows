@@ -79,8 +79,10 @@ jobs:
       # Cargo's minimum-publish-age gate (Rust 1.100+, set in the repository's .cargo/config.toml) applies
       # only while resolving: versions already in Cargo.lock are exempt, so `--locked` builds accept a
       # lockfile written by an older toolchain, by hand, or with the gate bypassed, and the build below
-      # would run a crate published minutes ago on this runner. Merge a fix that cannot wait 7 days by
-      # bypassing the ruleset. The line-based parser is sound only for the format cargo writes, so the
+      # would run a crate published minutes ago on this runner. A version that
+      # a reviewed GitHub advisory names as the first one to fix a version in the base lockfile is allowed
+      # at once. Any other version waits 7 days, including a crate that such a fix needs and that no
+      # advisory names. The line-based parser is sound only for the format cargo writes, so the
       # PR's lockfile must use exactly that format: cargo
       # also accepts other TOML spellings (e.g. `source="..."`, trailing comments) and other spellings of
       # the crates.io source (e.g. a trailing `/`) that the parser would skip. Only crates.io and git
@@ -93,6 +95,7 @@ jobs:
         timeout-minutes: 15
         working-directory: ${{ inputs.working_directory }}
         env:
+          GITHUB_TOKEN: ${{ github.token }}
           MIN_AGE_DAYS: 7
           EXCLUDED_CRATES: willbooster-tree-sitter willbooster-tree-sitter-c willbooster-tree-sitter-c-sharp willbooster-tree-sitter-cpp willbooster-tree-sitter-css willbooster-tree-sitter-dart willbooster-tree-sitter-embedded-template willbooster-tree-sitter-go willbooster-tree-sitter-haskell willbooster-tree-sitter-html willbooster-tree-sitter-java willbooster-tree-sitter-javascript willbooster-tree-sitter-kotlin willbooster-tree-sitter-md willbooster-tree-sitter-php willbooster-tree-sitter-python willbooster-tree-sitter-ruby willbooster-tree-sitter-rust willbooster-tree-sitter-typescript willbooster-tree-sitter-xml willbooster-tree-sitter-zig
         run: |
@@ -106,6 +109,22 @@ jobs:
               $0 == "source = \"registry+https://github.com/rust-lang/crates.io-index\"" || $0 == "source = \"sparse+https://index.crates.io/\"" { print name, version }' |
               tr -d '"' | sort -u
           }
+          # Any failure to confirm the fix, such as an API error, leaves the version rejected. Advisories omit
+          # the build metadata of a version, and crates.io refuses a second version that differs only in it.
+          fixes_reviewed_advisory() {
+            local name="$1" version="$2" old_version advisories
+            while read -r old_version; do
+              if advisories="$(curl --connect-timeout 10 --max-time 60 --fail --show-error --silent --retry 5 --get \
+                -H "authorization: Bearer $GITHUB_TOKEN" -d ecosystem=rust -d type=reviewed -d per_page=100 \
+                --data-urlencode "affects=$name@$old_version" https://api.github.com/advisories)" &&
+                jq --exit-status --arg name "$name" --arg version "$version" 'any(.[]; .withdrawn_at == null and any(.vulnerabilities[];
+                  .package.ecosystem == "rust" and .package.name == $name and (.first_patched_version | strings | sub("[+].*"; "")) == ($version | sub("[+].*"; ""))))' <<< "$advisories" > /dev/null; then
+                return 0
+              fi
+            done < <(awk -v name="$name" '$1 == name { print $2 }' <<< "$base_packages")
+            return 1
+          }
+          base_packages="$(git show HEAD^1:./Cargo.lock 2> /dev/null | crates_io_packages)"
           failed=0
           while read -r name version; do
             if [[ " $EXCLUDED_CRATES " == *" $name "* ]]; then continue; fi
@@ -125,11 +144,11 @@ jobs:
             if [[ -z "$age_days" ]]; then
               echo "::error::$name $version is not in the crates.io index with a publish time."
               failed=1
-            elif (( age_days < MIN_AGE_DAYS )); then
+            elif (( age_days < MIN_AGE_DAYS )) && ! fixes_reviewed_advisory "$name" "$version"; then
               echo "::error::$name $version was published $age_days day(s) ago; crates.io versions must be at least $MIN_AGE_DAYS days old. Re-run this job once it is."
               failed=1
             fi
-          done < <(comm -13 <(git show HEAD^1:./Cargo.lock 2> /dev/null | crates_io_packages) <(crates_io_packages < Cargo.lock))
+          done < <(comm -13 <(echo "$base_packages") <(crates_io_packages < Cargo.lock))
           exit "$failed"
       - name: Set up rustup
         # Self-hosted runners may not have rustup; install it once into the persistent home directory.
