@@ -1,0 +1,96 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+
+const pullRequest = { pull_request: { base: { sha: 'base' } } };
+const push = { before: 'base' };
+const rejected = /^pkg-preflight rejected dependency lockfile changes with verdict: fail$/mu;
+const notInspected = /^pkg-preflight did not inspect dependency lockfile changes; rerun this job: .*foo@1\.0\.0/mu;
+const baseMissing = /^pkg-preflight did not inspect dependency lockfile changes; rerun this job: the base commit/mu;
+
+// `responses` holds the failure kind of each response in order; the last one repeats.
+const cases = [
+  ['an inspected change', { event: pullRequest, responses: ['none'] }, 0],
+  ['a rejected change', { event: pullRequest, responses: ['rejected'] }, 1, rejected],
+  ['a package that does not exist', { event: pullRequest, responses: ['not-found'] }, 0],
+  ['an unsupported package', { event: pullRequest, responses: ['unsupported'] }, 0],
+  [
+    'a transient failure that recovers at the last resend',
+    { event: pullRequest, responses: ['transient', 'transient', 'transient', 'none'] },
+    0,
+  ],
+  ['a transient failure before a rejection', { event: pullRequest, responses: ['transient', 'rejected'] }, 1, rejected],
+  ['a transient failure that remains', { event: pullRequest, responses: ['transient'] }, 1, notInspected],
+  ['an unreachable service', { event: pullRequest, responses: [] }, 1, /did not inspect .*the request failed/u],
+  [
+    'a refused request',
+    { event: pullRequest, responses: [], httpStatus: 400 },
+    1,
+    /^pkg-preflight refused .* 400\.$/mu,
+  ],
+  ['a base that is fetched on a retry', { event: pullRequest, responses: ['rejected'], fetchFailures: 2 }, 1, rejected],
+  ['a pull request without its base', { event: pullRequest, responses: ['none'], fetchFailures: 99 }, 1, baseMissing],
+  ['a push whose base disappeared', { event: push, responses: ['none'], fetchFailures: 99 }, 0],
+];
+
+const stubs = {
+  git: `case "$1" in
+  fetch) count="$(cat fetches 2> /dev/null || echo 0)"; echo "$((count + 1))" > fetches; [[ "$count" -ge "$FETCH_FAILURES" ]] ;;
+  diff) printf 'M\\0bun.lock\\0' ;;
+  show) echo '{}' ;;
+esac`,
+  curl: `while [[ $# -gt 0 && "$1" != --output ]]; do shift; done
+[[ -s responses && $# -gt 1 ]] || { [[ "$*" == *"--write-out %{http_code}"* ]] && printf "$HTTP_STATUS"; exit 22; }
+head -n 1 responses > "$2"
+if [[ "$(wc -l < responses)" -gt 1 ]]; then sed 1d responses > rest; mv rest responses; fi`,
+  sleep: ':',
+};
+
+await fs.mkdir('.tmp', { recursive: true });
+const root = await fs.mkdtemp(path.resolve('.tmp/pkg-preflight-'));
+try {
+  for (const [name, input, status, message] of cases) {
+    const result = await runScript(input);
+    assert.equal(result.status, status, `${name}: ${result.stderr}`);
+    if (message) assert.match(result.stderr, message, name);
+    else assert.equal(result.stderr, '', name);
+    assert.equal(result.stdout.includes('::warning::'), input.event === push, name);
+  }
+  console.log(`Checked the pkg-preflight request for ${cases.length} outcomes.`);
+} finally {
+  await fs.rm(root, { recursive: true, force: true });
+}
+
+async function runScript({ event, responses, fetchFailures = 0, httpStatus = 503 }) {
+  const cwd = await fs.mkdtemp(path.join(root, 'case-'));
+  const bin = path.join(cwd, 'bin');
+  await fs.mkdir(bin);
+  for (const [name, body] of Object.entries(stubs)) {
+    await fs.writeFile(path.join(bin, name), `#!/usr/bin/env bash\n${body}\n`, { mode: 0o755 });
+  }
+  await fs.writeFile(path.join(cwd, 'event.json'), JSON.stringify(event));
+  await fs.writeFile(path.join(cwd, 'bun.lock'), '{}');
+  await fs.writeFile(
+    path.join(cwd, 'responses'),
+    responses.map((kind) => `${JSON.stringify(toResponse(kind))}\n`).join('')
+  );
+  return spawnSync('node', [path.resolve('.github/scripts/create-pkg-preflight-request.cjs')], {
+    cwd,
+    encoding: 'utf8',
+    env: {
+      PATH: `${bin}:${process.env.PATH}`,
+      FETCH_FAILURES: String(fetchFailures),
+      HTTP_STATUS: String(httpStatus),
+      GITHUB_EVENT_PATH: 'event.json',
+      RUNNER_TEMP: cwd,
+    },
+  });
+}
+
+function toResponse(kind) {
+  const failureKind = kind === 'none' || kind === 'rejected' ? undefined : kind;
+  const verdict = kind === 'rejected' ? 'fail' : failureKind ? 'warn' : 'pass';
+  const target = { version: '1.0.0' };
+  return { json: { verdict, inspections: [{ verdict, failureKind, package: { name: 'foo', target } }] } };
+}
