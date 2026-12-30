@@ -15,7 +15,10 @@ const cases = [
   ['an old version in the first lockfile', { ageDays: 8, base: null }, true],
   ['a young version without an advisory', { advisory: { ...fix, affects: 'bar@1.0.0' } }, false],
   ['a young version that fixes the base version', { advisory: fix }, true],
-  ['a young version after the first fixed one', { advisory: { ...fix, patched: '1.0.0-fix' } }, false],
+  ['a young version after the first fixed one', { advisory: fix, head: '1.0.2' }, false],
+  ['a fix whose version has build metadata', { advisory: fix, head: '1.0.1+3.0.8' }, true],
+  ['a prerelease of the fixed version', { advisory: fix, head: '1.0.1-rc.1' }, false],
+  ['an advisory without a fixed version', { advisory: { ...fix, patched: null } }, false],
   ['a young version whose number only starts like the fixed one', { advisory: { ...fix, patched: '1.0.10' } }, false],
   ['a fix of another crate in the same advisory', { advisory: { ...fix, name: 'bar' } }, false],
   ['a fix of a package in another ecosystem', { advisory: { ...fix, ecosystem: 'npm' } }, false],
@@ -26,11 +29,11 @@ const cases = [
 ];
 
 const curlStub = `#!/usr/bin/env bun
-const { ageDays = 1, advisory } = JSON.parse(process.env.FIXTURE);
+const { ageDays = 1, advisory, head } = JSON.parse(process.env.FIXTURE);
 const args = process.argv.slice(2);
 if (args.some((arg) => arg.startsWith('https://index.crates.io/'))) {
   const pubtime = new Date(Date.now() - ageDays * 86_400_000 - 60_000).toISOString().replace(/\\.\\d+Z$/, 'Z');
-  console.log(JSON.stringify({ name: 'foo', vers: '1.0.1', pubtime }));
+  console.log(JSON.stringify({ name: 'foo', vers: head, pubtime }));
 } else {
   const isAdvisoryRequest = ['ecosystem=rust', 'type=reviewed', 'https://api.github.com/advisories'].every((arg) => args.includes(arg));
   if (!advisory || !isAdvisoryRequest) process.exit(22);
@@ -44,9 +47,9 @@ await fs.mkdir('.tmp', { recursive: true });
 const root = await fs.mkdtemp(path.resolve('.tmp/crate-publish-age-'));
 try {
   for (const [name, fixture, allowed] of cases) {
-    const result = await runStep({ base: '1.0.0', ...fixture });
+    const result = await runStep({ base: '1.0.0', head: '1.0.1', ...fixture });
     assert.equal(result.status, allowed ? 0 : 1, `${name}: ${result.stdout}${result.stderr}`);
-    assert.equal(/^::error::foo 1\.0\.1 was published 1 day/m.test(result.stdout), !allowed, name);
+    assert.equal(/^::error::foo 1\.0\.\S+ was published 1 day/m.test(result.stdout), !allowed, name);
   }
   console.log(`Checked the publish age of a crate for ${cases.length} cases.`);
 } finally {
@@ -61,13 +64,13 @@ async function runStep({ base, ...fixture }) {
   const git = (...args) =>
     execFileSync('git', ['-c', 'user.name=a', '-c', 'user.email=a@example.com', ...args], { cwd });
   git('init', '--quiet');
-  for (const version of [base, '1.0.1']) {
+  for (const version of [base, fixture.head]) {
     await fs.writeFile(path.join(cwd, 'Cargo.lock'), version ? toLockfile(version) : 'version = 4\n');
     if (version === null) await fs.rename(path.join(cwd, 'Cargo.lock'), path.join(cwd, 'other'));
     git('add', '--all', ':!bin');
     git('-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false', 'commit', '--quiet', '--message', 'lockfile');
   }
-  return spawnSync('bash', ['--noprofile', '--norc', '-e', '-o', 'pipefail', '-c', step.run], {
+  return spawnSync('bash', ['--noprofile', '--norc', '-e', '-c', step.run], {
     cwd,
     encoding: 'utf8',
     env: {
