@@ -12,6 +12,7 @@ const fix = { ecosystem: 'rust', name: 'foo', patched: '1.0.1', affects: 'foo@1.
 // The advisory API knows `advisory`, and fails without one.
 const cases = [
   ['an old version', { ageDays: 8 }, true],
+  ['an old version in the first lockfile', { ageDays: 8, base: null }, true],
   ['a young version without an advisory', { advisory: { ...fix, affects: 'bar@1.0.0' } }, false],
   ['a young version that fixes the base version', { advisory: fix }, true],
   ['a young version after the first fixed one', { advisory: { ...fix, patched: '1.0.0-fix' } }, false],
@@ -62,10 +63,11 @@ async function runStep({ base, ...fixture }) {
   git('init', '--quiet');
   for (const version of [base, '1.0.1']) {
     await fs.writeFile(path.join(cwd, 'Cargo.lock'), version ? toLockfile(version) : 'version = 4\n');
-    git('add', 'Cargo.lock');
+    if (version === null) await fs.rename(path.join(cwd, 'Cargo.lock'), path.join(cwd, 'other'));
+    git('add', '--all', ':!bin');
     git('-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false', 'commit', '--quiet', '--message', 'lockfile');
   }
-  return spawnSync('bash', ['--noprofile', '--norc', '-e', '-c', step.run], {
+  return spawnSync('bash', ['--noprofile', '--norc', '-e', '-o', 'pipefail', '-c', step.run], {
     cwd,
     encoding: 'utf8',
     env: {
