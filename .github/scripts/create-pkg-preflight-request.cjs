@@ -256,6 +256,8 @@ function postRequest(requestPath) {
         String(PkgPreflightRetryDelaySeconds),
         '--show-error',
         '--silent',
+        '--write-out',
+        '%{http_code}',
         `${PkgPreflightUrl}/rpc/inspectLockfileDiff`,
         '-H',
         'content-type: application/json',
@@ -265,6 +267,11 @@ function postRequest(requestPath) {
       { encoding: 'utf8' }
     );
   } catch (error) {
+    // Repeating a request that the service refuses, such as one with a too large lockfile, cannot succeed.
+    if (/^4(?!08|29)\d\d$/u.test(error.stdout)) {
+      console.error(`pkg-preflight refused the request with HTTP status ${error.stdout}.`);
+      process.exit(1);
+    }
     failAsNotInspected(`the request failed: ${error.message}`);
   }
   return fs.readFileSync(responsePath, 'utf8');

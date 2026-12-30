@@ -19,6 +19,12 @@ const cases = [
   ['a transient failure before a rejection', { event: pullRequest, responses: ['transient', 'rejected'] }, 1, rejected],
   ['a transient failure that remains', { event: pullRequest, responses: ['transient'] }, 1, notInspected],
   ['an unreachable service', { event: pullRequest, responses: [] }, 1, /did not inspect .*the request failed/u],
+  [
+    'a refused request',
+    { event: pullRequest, responses: [], httpStatus: 400 },
+    1,
+    /^pkg-preflight refused .* 400\.$/mu,
+  ],
   ['a base that is fetched on a retry', { event: pullRequest, responses: ['rejected'], fetchFailures: 2 }, 1, rejected],
   ['a pull request without its base', { event: pullRequest, responses: ['none'], fetchFailures: 99 }, 1, baseMissing],
   ['a push whose base disappeared', { event: push, responses: ['none'], fetchFailures: 99 }, 0],
@@ -30,8 +36,8 @@ const stubs = {
   diff) printf 'M\\0bun.lock\\0' ;;
   show) echo '{}' ;;
 esac`,
-  curl: `while [[ "$1" != --output ]]; do shift; done
-[[ -s responses ]] || exit 22
+  curl: `while [[ $# -gt 0 && "$1" != --output ]]; do shift; done
+[[ -s responses && $# -gt 1 ]] || { printf "$HTTP_STATUS"; exit 22; }
 head -n 1 responses > "$2"
 if [[ "$(wc -l < responses)" -gt 1 ]]; then sed 1d responses > rest; mv rest responses; fi`,
   sleep: ':',
@@ -45,13 +51,14 @@ try {
     assert.equal(result.status, status, `${name}: ${result.stderr}`);
     if (message) assert.match(result.stderr, message, name);
     else assert.equal(result.stderr, '', name);
+    assert.equal(result.stdout.includes('::warning::'), input.event === push, name);
   }
   console.log(`Checked the pkg-preflight request for ${cases.length} outcomes.`);
 } finally {
   await fs.rm(root, { recursive: true, force: true });
 }
 
-async function runScript({ event, responses, fetchFailures = 0 }) {
+async function runScript({ event, responses, fetchFailures = 0, httpStatus = 503 }) {
   const cwd = await fs.mkdtemp(path.join(root, 'case-'));
   const bin = path.join(cwd, 'bin');
   await fs.mkdir(bin);
@@ -70,6 +77,7 @@ async function runScript({ event, responses, fetchFailures = 0 }) {
     env: {
       PATH: `${bin}:${process.env.PATH}`,
       FETCH_FAILURES: String(fetchFailures),
+      HTTP_STATUS: String(httpStatus),
       GITHUB_EVENT_PATH: 'event.json',
       RUNNER_TEMP: cwd,
     },
