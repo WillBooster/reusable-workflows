@@ -7,6 +7,10 @@ const MaxFilesPerRequest = 100;
 const PkgPreflightUrl = 'https://pkg-preflight.up.railway.app';
 const PkgPreflightRetryAttempts = 5;
 const PkgPreflightRetryDelaySeconds = 10;
+const BaseFetchAttempts = 4;
+const BaseFetchRetryDelaySeconds = 10;
+const TransientFailureResends = 3;
+const TransientFailureResendDelaySeconds = 30;
 const KnownLockfileNames = new Set([
   'constraints.txt',
   'go.sum',
@@ -20,7 +24,13 @@ const KnownLockfileNames = new Set([
 const event = readGitHubEvent();
 const base = event?.pull_request?.base?.sha ?? event?.before ?? process.env.GITHUB_BASE_REF;
 if (!base || /^0+$/u.test(base)) process.exit(0);
-if (!fetchBase(base)) process.exit(0);
+const baseFetchError = fetchBase(base);
+if (baseFetchError) {
+  // A force push can make the previous head of a branch disappear, so only a pull request must have its base.
+  if (event?.pull_request) failAsNotInspected(`the base commit could not be fetched: ${baseFetchError.message}`);
+  console.log('::warning::Skipped the pkg-preflight inspection, because the base commit could not be fetched.');
+  process.exit(0);
+}
 
 const changedFiles = listChangedFiles(event).filter(
   (file) => isLockfilePath(file.path) || (file.beforePath !== undefined && isLockfilePath(file.beforePath))
@@ -45,28 +55,56 @@ for (let index = 0; index < changedFiles.length; index += MaxFilesPerRequest) {
   fs.writeFileSync(path.join(requestDir, `${index / MaxFilesPerRequest}.json`), JSON.stringify({ json: { files } }));
 }
 
+const notInspected = [];
 for (const requestPath of fs
   .readdirSync(requestDir)
   .sort()
   .map((fileName) => path.join(requestDir, fileName))) {
-  const response = postRequest(requestPath);
+  const { failures, response, verdict } = inspect(requestPath);
   console.log(response);
 
-  const verdict = JSON.parse(response).json.verdict;
   if (verdict === 'fail') {
     console.error(`pkg-preflight rejected dependency lockfile changes with verdict: ${verdict}`);
     process.exit(1);
   }
+  notInspected.push(...failures);
+}
+if (notInspected.length > 0) failAsNotInspected(`the inspection of ${notInspected.join(', ')} kept failing`);
+
+function inspect(requestPath) {
+  for (let resends = 0; ; resends += 1) {
+    const response = postRequest(requestPath);
+    const { inspections, verdict } = JSON.parse(response).json;
+    const failures = inspections
+      .filter((inspection) => inspection.failureKind === 'transient')
+      .map((inspection) => `${inspection.package.name}@${inspection.package.target.version}`);
+    if (verdict === 'fail' || failures.length === 0 || resends >= TransientFailureResends) {
+      return { failures, response, verdict };
+    }
+    sleep(TransientFailureResendDelaySeconds);
+  }
+}
+
+// Automation outside this repository recognizes this message and reruns the job instead of repairing the change.
+function failAsNotInspected(reason) {
+  console.error(`pkg-preflight did not inspect dependency lockfile changes; rerun this job: ${reason}`);
+  process.exit(1);
 }
 
 function fetchBase(base) {
-  try {
-    execFileSync('git', ['fetch', '--depth', '1', 'origin', base], { stdio: 'ignore' });
-    return true;
-  } catch (error) {
-    console.error(`Failed to fetch base commit for pkg-preflight; skipping inspection: ${error.message}`);
-    return false;
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      execFileSync('git', ['fetch', '--depth', '1', 'origin', base], { stdio: ['ignore', 'ignore', 'pipe'] });
+      return undefined;
+    } catch (error) {
+      if (attempt >= BaseFetchAttempts) return error;
+    }
+    sleep(BaseFetchRetryDelaySeconds);
   }
+}
+
+function sleep(seconds) {
+  execFileSync('sleep', [String(seconds)]);
 }
 
 function listChangedFiles(event) {
@@ -197,34 +235,38 @@ function isLockfilePath(filePath) {
 
 function postRequest(requestPath) {
   const responsePath = `${requestPath}.response`;
-  execFileSync(
-    'curl',
-    [
-      '--fail',
-      // --retry alone gives up on a connection reset.
-      '--retry-all-errors',
-      // curl discards a partial body before a retry only from a file; on stdout it would precede the next response.
-      '--output',
-      responsePath,
-      // Railway's proxy allows roughly 300 seconds per request; stay just below it so large
-      // uncached lockfile diffs can finish while retries make incremental progress via the
-      // service's persistent scan cache.
-      '--max-time',
-      '280',
-      '--retry',
-      String(PkgPreflightRetryAttempts),
-      '--retry-delay',
-      String(PkgPreflightRetryDelaySeconds),
-      '--show-error',
-      '--silent',
-      `${PkgPreflightUrl}/rpc/inspectLockfileDiff`,
-      '-H',
-      'content-type: application/json',
-      '--data-binary',
-      `@${requestPath}`,
-    ],
-    { encoding: 'utf8' }
-  );
+  try {
+    execFileSync(
+      'curl',
+      [
+        '--fail',
+        // --retry alone gives up on a connection reset.
+        '--retry-all-errors',
+        // curl discards a partial body before a retry only from a file; on stdout it would precede the next response.
+        '--output',
+        responsePath,
+        // Railway's proxy allows roughly 300 seconds per request; stay just below it so large
+        // uncached lockfile diffs can finish while retries make incremental progress via the
+        // service's persistent scan cache.
+        '--max-time',
+        '280',
+        '--retry',
+        String(PkgPreflightRetryAttempts),
+        '--retry-delay',
+        String(PkgPreflightRetryDelaySeconds),
+        '--show-error',
+        '--silent',
+        `${PkgPreflightUrl}/rpc/inspectLockfileDiff`,
+        '-H',
+        'content-type: application/json',
+        '--data-binary',
+        `@${requestPath}`,
+      ],
+      { encoding: 'utf8' }
+    );
+  } catch (error) {
+    failAsNotInspected(`the request failed: ${error.message}`);
+  }
   return fs.readFileSync(responsePath, 'utf8');
 }
 
