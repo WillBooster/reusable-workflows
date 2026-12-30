@@ -16,7 +16,15 @@ const cases = [
   ['a young version without an advisory', { advisory: { ...fix, affects: 'bar@1.0.0' } }, false],
   ['a young version that fixes the base version', { advisory: fix }, true],
   ['a young version after the first fixed one', { advisory: fix, head: '1.0.2' }, false],
-  ['a fix whose version has build metadata', { advisory: fix, head: '1.0.1+3.0.8' }, true],
+  [
+    'a fix whose version has build metadata',
+    {
+      advisory: { ...fix, patched: '300.0.12', affects: 'foo@300.0.11+3.0.7' },
+      base: '300.0.11+3.0.7',
+      head: '300.0.12+3.0.8',
+    },
+    true,
+  ],
   ['a prerelease of the fixed version', { advisory: fix, head: '1.0.1-rc.1' }, false],
   ['an advisory without a fixed version', { advisory: { ...fix, patched: null } }, false],
   ['a young version whose number only starts like the fixed one', { advisory: { ...fix, patched: '1.0.10' } }, false],
@@ -49,7 +57,7 @@ try {
   for (const [name, fixture, allowed] of cases) {
     const result = await runStep({ base: '1.0.0', head: '1.0.1', ...fixture });
     assert.equal(result.status, allowed ? 0 : 1, `${name}: ${result.stdout}${result.stderr}`);
-    assert.equal(/^::error::foo 1\.0\.\S+ was published 1 day/m.test(result.stdout), !allowed, name);
+    assert.equal(/^::error::foo \S+ was published 1 day/m.test(result.stdout), !allowed, name);
   }
   console.log(`Checked the publish age of a crate for ${cases.length} cases.`);
 } finally {

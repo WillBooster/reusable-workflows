@@ -81,7 +81,8 @@ jobs:
       # lockfile written by an older toolchain, by hand, or with the gate bypassed, and the build below
       # would run a crate published minutes ago on this runner. A version that
       # a reviewed GitHub advisory names as the first one to fix a version in the base lockfile is allowed
-      # at once; merge any other fix that cannot wait 7 days by bypassing the ruleset. The line-based parser is sound only for the format cargo writes, so the
+      # at once. Any other version waits 7 days, including a crate that such a fix needs and that no
+      # advisory names. The line-based parser is sound only for the format cargo writes, so the
       # PR's lockfile must use exactly that format: cargo
       # also accepts other TOML spellings (e.g. `source="..."`, trailing comments) and other spellings of
       # the crates.io source (e.g. a trailing `/`) that the parser would skip. Only crates.io and git
