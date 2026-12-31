@@ -315,8 +315,14 @@ function postRequest(requestPath) {
 
 function readBaseFile(filePath) {
   try {
-    return execFileSync('git', ['show', `FETCH_HEAD:${filePath}`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-  } catch {
+    return execFileSync('git', ['show', `FETCH_HEAD:${filePath}`], {
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } catch (error) {
+    // A file that the base does not have is normal.
+    if (!/ (?:does not exist|exists on disk, but not) in /u.test(error.stderr)) console.error(error.message);
     return undefined;
   }
 }
