@@ -37,6 +37,7 @@ const cases = [
   ['an admitted version', { admission: { json: { isAdmitted: true } } }, true],
   ['a version that is not admitted', { admission: { json: { isAdmitted: false } } }, false],
   ['an unexpected answer about the admission', { admission: { isAdmitted: true } }, false],
+  ['an empty answer about the admission', { admission: '' }, false],
   ['a fix while the admissions are unavailable', { advisory: fix }, true],
 ];
 
@@ -48,8 +49,8 @@ if (args.some((arg) => arg.startsWith('https://index.crates.io/'))) {
   console.log(JSON.stringify({ name: 'foo', vers: head, pubtime }));
 } else if (args.includes('https://pkg-preflight.up.railway.app/rpc/isAdmitted')) {
   const { json } = JSON.parse(args[args.indexOf('--data-binary') + 1]);
-  if (!admission || !Bun.deepEquals(json, { ecosystem: 'cargo', name: 'foo', version: head })) process.exit(22);
-  console.log(JSON.stringify(admission));
+  if (admission === undefined || !Bun.deepEquals(json, { ecosystem: 'cargo', name: 'foo', version: head })) process.exit(22);
+  console.log(admission && JSON.stringify(admission));
 } else {
   const isAdvisoryRequest = ['ecosystem=rust', 'type=reviewed', 'https://api.github.com/advisories'].every((arg) => args.includes(arg));
   if (!advisory || !isAdvisoryRequest) process.exit(22);

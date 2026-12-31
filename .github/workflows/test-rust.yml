@@ -116,7 +116,8 @@ jobs:
             for _ in 1 2 3; do
               if response="$(curl --connect-timeout 10 --max-time 60 --fail --show-error --silent \
                 -H 'content-type: application/json' --data-binary "$request" https://pkg-preflight.up.railway.app/rpc/isAdmitted)"; then
-                jq --exit-status '.json.isAdmitted == true' <<< "$response" > /dev/null
+                # jq 1.6 exits with 0 for an empty response, so only its output counts.
+                [[ "$(jq '.json.isAdmitted' <<< "$response")" == true ]]
                 return
               fi
             done
