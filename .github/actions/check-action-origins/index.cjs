@@ -1,0 +1,111 @@
+const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const ActionFiles = ['.github/workflows', ':(glob)**/action.yml', ':(glob)**/action.yaml'];
+const PinnedAction = /([\w.-]+\/[\w.-]+)(?:\/[\w./-]+)?(@[0-9a-f]{40})/gu;
+const EmptyTree = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+const ServerUrl = process.env.GITHUB_SERVER_URL;
+const GitTimeoutMilliseconds = 120_000;
+// The step ends after 10 minutes. Stopping earlier leaves time to report every commit that was not checked.
+const Deadline = Date.now() + 8 * 60_000;
+
+try {
+  for (const pinnedCommit of listPinnedCommitsOfChangedFiles()) {
+    report(pinnedCommit, () => checkOrigin(...pinnedCommit.split('@')));
+  }
+} catch (error) {
+  console.log(`::warning::The origins of changed GitHub Actions were not checked: ${error.message}`);
+}
+
+function report(pinnedCommit, check) {
+  try {
+    console.log(`${check()}: ${pinnedCommit}`);
+  } catch (error) {
+    console.log(`::warning::Origin not checked: ${pinnedCommit}: ${error.message}`);
+  }
+}
+
+function listPinnedCommitsOfChangedFiles() {
+  const { base, fetchedCommits, head } = commitsToCompare();
+  return withTemporaryDirectory((directory) => {
+    const inRepository = ['-C', directory];
+    git(['init', '--quiet', '--bare', directory]);
+    git([...inRepository, 'remote', 'add', 'origin', `${ServerUrl}/${process.env.GITHUB_REPOSITORY}`]);
+    // Git downloads the files that the diff needs, and no others.
+    const fetch = ['fetch', '--quiet', '--no-tags', '--depth=2', '--filter=blob:none', 'origin'];
+    git([...inRepository, ...fetch, ...fetchedCommits], { env: jobTokenEnv() });
+    const diff = ['diff', '--text', '--no-color', '--no-ext-diff', '--no-renames', '--unified=1000000'];
+    const changes = git([...inRepository, ...diff, base, head, '--', ...ActionFiles], { env: jobTokenEnv() });
+    // The actions of unchanged lines count too, because a change elsewhere in the file can put them into use.
+    const lines = changes.split('\n').filter((line) => !line.startsWith('-'));
+    // The actions of one repository, such as codeql-action, share a commit.
+    return new Set(
+      Array.from(lines.join('\n').matchAll(PinnedAction), ([, repository, commit]) => repository + commit)
+    );
+  });
+}
+
+function commitsToCompare() {
+  const { before, pull_request: pullRequest } = JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
+  const head = process.env.GITHUB_SHA;
+  // The merge commit of a pull request also contains what its base branch has got since the event's base commit.
+  if (pullRequest) return { base: `${head}^1`, fetchedCommits: [head], head };
+  if (before && !/^0+$/u.test(before)) return { base: before, fetchedCommits: [before, head], head };
+  // Without a base, such as in a manual run, every action is new.
+  return { base: EmptyTree, fetchedCommits: [head], head };
+}
+
+/** Only for the repository of the job: the repositories of the actions must not receive the token. */
+function jobTokenEnv() {
+  const token = process.env.INPUT_TOKEN;
+  if (!token) return {};
+  return {
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: `http.${ServerUrl}/.extraheader`,
+    GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString('base64')}`,
+  };
+}
+
+/**
+ * GitHub serves the commits of a fork under the name of the original repository as well, and a tag can be moved to such a
+ * commit. So neither that the commit can be fetched nor that a tag points to it shows who published it. Only those who
+ * may push to the original repository can put a commit on one of its branches.
+ */
+function checkOrigin(repository, commit) {
+  return withTemporaryDirectory((directory) => {
+    // Otherwise Git would fetch a missing commit from GitHub.
+    const env = { GIT_NO_LAZY_FETCH: '1' };
+    // Without trees and files, nothing of the action itself is downloaded.
+    git(['clone', '--quiet', '--bare', '--filter=tree:0', `https://github.com/${repository}`, directory], { env });
+    // The clone has only the commits of branches and tags.
+    const listBranches = ['-C', directory, 'for-each-ref', '--count=1', `--contains=${commit}`, 'refs/heads'];
+    return git(listBranches, { env, expectedFailure: /no such commit/u })
+      ? `Origin confirmed on a branch of ${repository}`
+      : `::warning::On no branch of ${repository}, so someone else may have published it; do not use it unless the publisher confirms it`;
+  });
+}
+
+function withTemporaryDirectory(use) {
+  const directory = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP ?? os.tmpdir(), 'action-origins-'));
+  try {
+    return use(directory);
+  } finally {
+    fs.rmSync(directory, { force: true, recursive: true });
+  }
+}
+
+/** Returns an empty string when the command fails with the expected message. */
+function git(args, { env, expectedFailure } = {}) {
+  const { error, status, stderr, stdout } = spawnSync('git', args, {
+    encoding: 'utf8',
+    // Otherwise Git would ask for a password when a repository does not exist.
+    env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...env },
+    maxBuffer: 100 * 1024 * 1024,
+    timeout: Math.max(1, Math.min(GitTimeoutMilliseconds, Deadline - Date.now())),
+  });
+  if (status === 0) return stdout;
+  if (!error && expectedFailure?.test(stderr)) return '';
+  throw new Error(error?.message ?? stderr.trim());
+}

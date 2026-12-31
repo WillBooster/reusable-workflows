@@ -19,7 +19,21 @@ permissions:
   contents: read
 
 jobs:
+  action-origins:
+    runs-on: ubuntu-latest
+    steps:
+      # This job must not run any action, because the change may have replaced it.
+      - name: Check the origins of changed actions
+        run: |
+          git init --quiet .
+          : # The change may have replaced the checker as well. It fetches the change by itself.
+          timeout 120 git fetch --quiet --depth 1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/main && git show FETCH_HEAD:.github/actions/check-action-origins/index.cjs > check.cjs || {
+            echo '::warning::The origins of changed GitHub Actions were not checked: the checker could not be read from main.'
+            exit 0
+          }
+          node check.cjs
   actionlint:
+    needs: action-origins
     runs-on: ubuntu-latest
     env:
       ACTIONLINT_VERSION: 1.7.12
