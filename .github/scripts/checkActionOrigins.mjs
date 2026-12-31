@@ -31,7 +31,8 @@ try {
   const cases = [
     ['a release on another branch', use('owner/action', released), confirmed('owner/action', released)],
     ['an action in a directory', use('owner/action/sub', released), confirmed('owner/action/sub', released)],
-    ['an unchanged action', `# comment\n${use('owner/action', old)}`, ''],
+    ['an unchanged action in a changed file', `# comment\n${use('owner/action', old)}`, confirmed('owner/action', old)],
+    ['an unchanged file', use('owner/action', old), ''],
     [
       'an action that was a comment',
       use('owner/action', released),

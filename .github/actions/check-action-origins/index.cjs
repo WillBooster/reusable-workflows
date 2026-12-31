@@ -10,7 +10,7 @@ const ServerUrl = process.env.GITHUB_SERVER_URL;
 const GitTimeoutMilliseconds = 120_000;
 
 try {
-  for (const pinnedAction of listTouchedActions()) {
+  for (const pinnedAction of listActionsOfChangedFiles()) {
     const [actionPath, commit] = pinnedAction.split('@');
     const repository = actionPath.split('/').slice(0, 2).join('/');
     report(pinnedAction, () => checkOrigin(repository, commit));
@@ -27,7 +27,7 @@ function report(pinnedAction, check) {
   }
 }
 
-function listTouchedActions() {
+function listActionsOfChangedFiles() {
   const { base, fetchedCommits, head } = commitsToCompare();
   return withTemporaryDirectory((directory) => {
     const inRepository = ['-C', directory];
@@ -36,12 +36,11 @@ function listTouchedActions() {
     // Git downloads the files that the diff needs, and no others.
     const fetch = ['fetch', '--quiet', '--no-tags', '--depth=2', '--filter=blob:none', 'origin'];
     git([...inRepository, ...fetch, ...fetchedCommits], { env: jobTokenEnv() });
-    const diff = ['diff', '--text', '--no-color', '--no-ext-diff', '--no-renames', '--unified=0'];
+    const diff = ['diff', '--text', '--no-color', '--no-ext-diff', '--no-renames', '--unified=1000000'];
     const changes = git([...inRepository, ...diff, base, head, '--', ...ActionFiles], { env: jobTokenEnv() });
-    // Also checks an action that only moved or got another comment. What the check says is true for it as well, while
-    // deciding what was in use before would need the YAML of both versions.
-    const addedLines = changes.split('\n').filter((line) => line.startsWith('+'));
-    return new Set(addedLines.flatMap((line) => line.match(PinnedAction) ?? []));
+    // The actions of unchanged lines count too, because a change elsewhere in the file can put them into use.
+    const lines = changes.split('\n').filter((line) => !line.startsWith('-'));
+    return new Set(lines.flatMap((line) => line.match(PinnedAction) ?? []));
   });
 }
 

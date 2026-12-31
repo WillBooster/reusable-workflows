@@ -1,5 +1,5 @@
 name: Check action origins
-description: Warns when a line that a change adds or edits uses a commit of a GitHub Action that is on no branch of the repository named in the workflow.
+description: Warns when a workflow or action that a change touches uses a commit of a GitHub Action that is on no branch of the repository named in the workflow.
 inputs:
   token:
     description: Reads the repository of the job
