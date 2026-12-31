@@ -1,4 +1,5 @@
 const { execFileSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -44,6 +45,8 @@ if (changedFiles.length === 0) {
   process.exit(0);
 }
 
+// Without it, pkg-preflight accepts the versions that this repository reverted.
+const repositorySha256 = createHash('sha256').update(process.env.GITHUB_REPOSITORY.toLowerCase()).digest('hex');
 const requestDir = path.join(process.env.RUNNER_TEMP ?? os.tmpdir(), 'pkg-preflight-requests');
 fs.rmSync(requestDir, { recursive: true, force: true });
 fs.mkdirSync(requestDir, { recursive: true });
@@ -57,7 +60,10 @@ for (let index = 0; index < changedFiles.length; index += MaxFilesPerRequest) {
     after: file.deleted ? undefined : (file.after ?? fs.readFileSync(file.path, 'utf8')),
     uvSettings: readUvSettings(file),
   }));
-  fs.writeFileSync(path.join(requestDir, `${index / MaxFilesPerRequest}.json`), JSON.stringify({ json: { files } }));
+  fs.writeFileSync(
+    path.join(requestDir, `${index / MaxFilesPerRequest}.json`),
+    JSON.stringify({ json: { files, repositorySha256 } })
+  );
 }
 
 const notInspected = [];
