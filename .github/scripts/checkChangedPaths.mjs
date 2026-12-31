@@ -79,25 +79,28 @@ try {
   for (const [name, patterns, response, expected, trees = ['docs-tree']] of cases) {
     comparison = response;
     successfulTrees = trees;
-    const { code: exitCode, output } = await runAction(patterns);
-    assert.equal(exitCode, 0, name);
-    assert.equal(output.should_skip, expected, name);
+    assert.deepEqual(await decide(patterns), { should_skip: expected }, name);
   }
   requestedRuns = 0;
   for (const [files, expected] of lockfileCases) {
     comparison = files && { files };
-    const { code: exitCode, output } = await runAction({ already_skipped: 'true' });
-    assert.equal(exitCode, 0);
-    assert.deepEqual(output, { should_skip: expected }, JSON.stringify(files?.slice(0, 3)));
+    const decision = await decide({ already_skipped: 'true' });
+    assert.deepEqual(decision, { should_skip: expected }, JSON.stringify(files?.slice(0, 3)));
   }
   comparison = { files: [docs] };
-  assert.equal((await runAction({ ...docsOnly, already_skipped: 'true' })).output.should_skip, 'true');
+  assert.deepEqual(await decide({ ...docsOnly, already_skipped: 'true' }), { should_skip: 'true' });
   assert.equal(requestedRuns, 0, 'A decided skip must not look for tested commits');
   assert.notEqual((await runAction({ paths_ignore: 'docs/**' })).code, 0, 'Malformed patterns must fail the job');
   console.log(`Checked the decision to skip tests for ${cases.length} pull request diffs.`);
 } finally {
   await server.stop(true);
   await fs.rm(root, { recursive: true, force: true });
+}
+
+async function decide(inputs) {
+  const { code: exitCode, output } = await runAction(inputs);
+  assert.equal(exitCode, 0, `The action failed for ${JSON.stringify(inputs)}`);
+  return output;
 }
 
 async function runAction(patterns) {
