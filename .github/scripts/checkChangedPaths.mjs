@@ -45,6 +45,7 @@ const lockfileCases = [
   [[{ filename: 'old.txt', previous_filename: 'app/bun.lock' }], 'true'],
   [[{ filename: 'vendor/cc/Cargo.lock' }, { filename: 'app/node_modules/a/bun.lock' }], 'false'],
   [[{ filename: 'crates/cc/Cargo.lock', previous_filename: 'vendor/cc/Cargo.lock' }], 'true'],
+  [Array.from({ length: 300 }, () => docs), 'true'],
   [undefined, 'true'],
 ];
 
@@ -84,7 +85,7 @@ try {
   for (const [files, expected] of lockfileCases) {
     comparison = files && { files };
     const { output } = await runAction({});
-    assert.deepEqual(output, { should_skip: 'false', changes_lockfile: expected }, JSON.stringify(files));
+    assert.deepEqual(output, { should_skip: 'false', changes_lockfile: expected }, JSON.stringify(files?.slice(0, 3)));
   }
   comparison = { files: [docs] };
   requestedRuns = 0;
