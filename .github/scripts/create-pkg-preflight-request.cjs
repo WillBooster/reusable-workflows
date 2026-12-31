@@ -54,7 +54,7 @@ for (let index = 0; index < changedFiles.length; index += MaxFilesPerRequest) {
     before: readFileAt('FETCH_HEAD', file.beforePath ?? file.path),
     // Deleted lockfiles have no `after` content; pkg-preflight uses their `before` packages as the
     // baseline for replacement lockfiles (e.g. a yarn-to-bun migration).
-    after: file.deleted ? undefined : fs.readFileSync(file.path, 'utf8'),
+    after: file.deleted ? undefined : (file.after ?? fs.readFileSync(file.path, 'utf8')),
     uvSettings: readUvSettings(file),
   }));
   fs.writeFileSync(path.join(requestDir, `${index / MaxFilesPerRequest}.json`), JSON.stringify({ json: { files } }));
@@ -229,12 +229,10 @@ function listUnchangedUvLockfiles(changedFiles, changedLockfiles) {
   const lockfilePaths = new Set(settingPaths.map((filePath) => path.join(path.dirname(filePath), 'uv.lock')));
   return [...lockfilePaths]
     .filter(
-      (lockfilePath) =>
-        isLockfilePath(lockfilePath) &&
-        fs.existsSync(lockfilePath) &&
-        !changedLockfiles.some((file) => file.path === lockfilePath)
+      (lockfilePath) => isLockfilePath(lockfilePath) && !changedLockfiles.some((file) => file.path === lockfilePath)
     )
-    .map((lockfilePath) => ({ path: lockfilePath }));
+    .map((lockfilePath) => ({ path: lockfilePath, after: readFileAt('HEAD', lockfilePath) }))
+    .filter((file) => file.after !== undefined);
 }
 
 function readUvSettings({ path: filePath, beforePath = filePath }) {

@@ -38,7 +38,7 @@ const stubs = {
   git: `case "$1" in
   fetch) count="$(cat fetches 2> /dev/null || echo 0)"; echo "$((count + 1))" > fetches; [[ "$count" -ge "$FETCH_FAILURES" ]] ;;
   diff) printf 'M\\0%s\\0' "$CHANGED_FILE" ;;
-  show) [[ "$2" != "FETCH_HEAD:$ADDED_FILE" ]] || { echo "fatal: path '$ADDED_FILE' exists on disk, but not in 'FETCH_HEAD'" >&2; exit 128; }
+  show) [[ "$2" != "FETCH_HEAD:$ADDED_FILE" && "$2" != *:lib/uv.lock ]] || { echo "fatal: path '$ADDED_FILE' exists on disk, but not in 'FETCH_HEAD'" >&2; exit 128; }
     echo "$2" ;;
 esac`,
   curl: `for argument in "$@"; do [[ "$argument" != @* ]] || cp "\${argument#@}" sent.json; done
@@ -80,10 +80,10 @@ try {
     const request = {
       path: 'app/uv.lock',
       before: 'FETCH_HEAD:app/uv.lock\n',
-      after: files['app/uv.lock'],
+      after: changed === 'app/uv.lock' ? files[changed] : 'HEAD:app/uv.lock\n',
       uvSettings: { before, after: settingsAt('HEAD') },
     };
-    assert.deepEqual(result.sent, changed.startsWith('app/') ? [request] : [], changed);
+    assert.deepEqual(result.sent, changed.startsWith('app/') ? [request] : undefined, changed);
   }
   console.log(`Checked the pkg-preflight request for ${cases.length} outcomes and the settings of uv.`);
 } finally {
@@ -129,7 +129,7 @@ async function runScript({
   });
   const sent = await fs.readFile(path.join(cwd, 'sent.json'), 'utf8').then(
     (request) => JSON.parse(request).json.files,
-    () => []
+    () => undefined
   );
   return { ...result, sent };
 }
