@@ -240,9 +240,10 @@ jobs:
       # can never read the step-scoped tokens (#449); the tokenless step below replays the
       # skipped scripts.
       - name: Install dependencies
+        # With id-token: write, every step could request a token that publishes the package. `unset` in the script would
+        # leave the variables in the environment of the shell, which its child processes can read.
+        shell: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL bash -e {0}
         run: |
-          : # With id-token: write, every step could request a token that publishes the package.
-          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           if [[ "${{ steps.env-info.outputs.runner }}" == "bun" ]]; then
             : # --frozen-lockfile: a plain `bun install` silently repairs a bun.lock that is stale
             : # against package.json, so the job would run dependency resolutions that were never
@@ -291,9 +292,10 @@ jobs:
       # so the private registry is not contacted (and Takumi Guard serves anonymously anyway).
       - if: ${{ env.HAS_REGISTRY_TOKEN == 'true' }}
         name: Run dependency lifecycle scripts without registry credentials
+        # With id-token: write, every step could request a token that publishes the package. `unset` in the script would
+        # leave the variables in the environment of the shell, which its child processes can read.
+        shell: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL bash -e {0}
         run: |
-          : # With id-token: write, every step could request a token that publishes the package.
-          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           if [[ "${{ steps.env-info.outputs.runner }}" == "bun" ]]; then
             : # A repeated `bun install` is a no-op that does not replay skipped scripts, so
             : # force a full cache-hit re-link.
