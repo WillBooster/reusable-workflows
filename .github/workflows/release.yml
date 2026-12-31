@@ -394,11 +394,12 @@ jobs:
           FILE_CONTENT_1: ${{ secrets.FILE_CONTENT_1 }}
           FILE_PATH_1: ${{ inputs.file_path_1 }}
       # A push to `release` and a manual run each ask for a release of everything unreleased, which may be only
-      # commits (e.g. `chore(deps):` security updates) that a push to the default branch must not release.
-      - if: ${{ steps.stale-check.outputs.stale != 'true' && (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/release') }}
+      # commits (e.g. `chore(deps):` security updates) that a push to the default branch must not release. A run that a
+      # release itself dispatches to continue after a pending one is no such request.
+      - if: ${{ steps.stale-check.outputs.stale != 'true' && (github.ref == 'refs/heads/release' || (github.event_name == 'workflow_dispatch' && github.actor != 'github-actions[bot]')) }}
         name: Make every unreleased commit release at least a patch
-        # semantic-release takes the highest release type of all analyzers, so a second one leaves the caller's rules
-        # as they are. Its default rules are skipped once a rule matches, so the catch-all needs `feat` beside it.
+        # semantic-release takes the highest release type of all analyzers, so a second one only sets the minimum. In the
+        # caller's rules, a catch-all would take the place of the built-in rules, e.g. the one for `feat`.
         run: |
           node --input-type=commonjs -e '
             const fs = require("node:fs");
@@ -407,12 +408,7 @@ jobs:
             const analyzer = (config.plugins ?? []).map((plugin) => [plugin].flat()).find(([name]) => name === "@semantic-release/commit-analyzer");
             if (!analyzer) throw new Error(`${path} has no @semantic-release/commit-analyzer plugin`);
             const [name, options] = analyzer;
-            const releaseRules = [
-              { breaking: true, release: "major" },
-              { type: "feat", release: "minor" },
-              { release: "patch" },
-            ];
-            config.plugins.push([name, { ...options, releaseRules }]);
+            config.plugins.push([name, { ...options, releaseRules: [{ release: "patch" }] }]);
             fs.writeFileSync(path, JSON.stringify(config, undefined, 2));
           '
       - if: ${{ steps.stale-check.outputs.stale != 'true' }}
