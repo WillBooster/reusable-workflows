@@ -67,21 +67,21 @@ jobs:
     # use only JavaScript actions, which run on the Node bundled with the runner.
     runs-on: ${{ toJSON(github.event.repository.private) == 'false' && 'ubuntu-latest' || fromJSON('["self-hosted", "small"]') }}
     outputs:
-      should_skip: ${{ steps.skip_check.outputs.should_skip == 'true' || steps.changed_paths.outputs.should_skip == 'true' }}
+      # An earlier success does not count for a pull request that changes a lockfile: an update opened again after its
+      # revert has the tree that succeeded before, and pkg-preflight must see it to fail the reverted version.
+      should_skip: ${{ (steps.skip_check.outputs.should_skip == 'true' && steps.changed_paths.outputs.changes_lockfile != 'true') || steps.changed_paths.outputs.should_skip == 'true' }}
     steps:
       - if: ${{ !inputs.no_skip }}
         id: skip_check
         uses: fkirc/skip-duplicate-actions@68d9818f695f5790eaca026a4c1531c4985ccc4b # v5.3.3
         with:
           cancel_others: false
-          # A dependency update opened again after its revert has the tree that succeeded before, and pkg-preflight must
-          # see it to fail the reverted version.
-          skip_after_successful_duplicate: ${{ github.event_name != 'pull_request' }}
+          skip_after_successful_duplicate: true
           paths_ignore: ${{ inputs.paths_ignore }}
           paths: ${{ inputs.paths }}
       # The step above applies the patterns to each commit, so it runs the tests for files that merging
       # the default branch brought into a pull request.
-      - if: ${{ !inputs.no_skip && github.event_name == 'pull_request' && steps.skip_check.outputs.should_skip != 'true' }}
+      - if: ${{ !inputs.no_skip && github.event_name == 'pull_request' }}
         id: changed_paths
         uses: WillBooster/reusable-workflows/.github/actions/check-changed-paths@main
         with:

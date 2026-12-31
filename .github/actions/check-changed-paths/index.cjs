@@ -8,14 +8,22 @@ const micromatch = require('./micromatch.cjs');
 // The compare and commit APIs return at most this many files at once, so such a list may be truncated.
 const MAX_FILES = 300;
 const MAX_COMMITS = 20;
+// Must match every path that `isLockfilePath` of create-pkg-preflight-request.cjs accepts.
+const LOCKFILE_PATTERNS = [
+  '**/*{.lock,.lockfile,-lock.json,.lock.json}',
+  '**/{go.sum,npm-shrinkwrap.json,pnpm-lock.yaml,pom.xml,pylock.toml}',
+  '**/{constraints,requirements}{,[-_.]*}.txt',
+];
 
 main();
 
 async function main() {
   const paths = parsePatterns('paths');
   const pathsIgnore = parsePatterns('paths_ignore');
-  const shouldSkip = (paths.length > 0 || pathsIgnore.length > 0) && (await canSkip(paths, pathsIgnore));
-  fs.appendFileSync(process.env.GITHUB_OUTPUT, `should_skip=${shouldSkip}\n`);
+  const comparison = await fetchComparison();
+  const shouldSkip = (paths.length > 0 || pathsIgnore.length > 0) && (await canSkip(comparison, paths, pathsIgnore));
+  const changesLockfile = !comparison || needsTests(comparison.files, LOCKFILE_PATTERNS, []);
+  fs.appendFileSync(process.env.GITHUB_OUTPUT, `should_skip=${shouldSkip}\nchanges_lockfile=${changesLockfile}\n`);
 }
 
 function parsePatterns(name) {
@@ -27,9 +35,20 @@ function parsePatterns(name) {
   return patterns;
 }
 
-async function canSkip(paths, pathsIgnore) {
+async function fetchComparison() {
   try {
     const comparison = await fetchApi(`compare/${encodeURIComponent(getInput('base'))}...${getInput('head')}`);
+    assert.ok(Array.isArray(comparison.files), 'the comparison has no files');
+    return comparison;
+  } catch (error) {
+    console.log(`::warning::Run the tests because the changes could not be read: ${error.message}`);
+    return undefined;
+  }
+}
+
+async function canSkip(comparison, paths, pathsIgnore) {
+  if (!comparison) return false;
+  try {
     if (needsTests(comparison.files, paths, pathsIgnore)) {
       console.log('Run the tests because of the files that the pull request changes.');
       return false;

@@ -28,6 +28,24 @@ const cases = [
   ['an API failure', docsOnly, undefined, 'false'],
 ];
 
+const lockfileCases = [
+  ...[
+    'bun.lock',
+    'app/gradle.lockfile',
+    'package-lock.json',
+    'src/packages.lock.json',
+    'app/pnpm-lock.yaml',
+    'go.sum',
+    'app/pom.xml',
+    'requirements.txt',
+    'app/requirements-dev.txt',
+    'constraints.txt',
+  ].map((filename) => [[{ filename: 'README.md' }, { filename }], 'true']),
+  [[{ filename: 'README.md' }, { filename: 'package.json' }, { filename: 'my-requirements.txt' }], 'false'],
+  [[{ filename: 'old.txt', previous_filename: 'app/bun.lock' }], 'true'],
+  [undefined, 'true'],
+];
+
 const commits = {
   docs: { files: [docs], parents: [{ sha: 'code' }] },
   code: { files: [code], parents: [{ sha: 'initial' }] },
@@ -56,7 +74,12 @@ try {
     successfulTrees = trees;
     const { code: exitCode, output } = await runAction(patterns);
     assert.equal(exitCode, 0, name);
-    assert.equal(output, `should_skip=${expected}\n`, name);
+    assert.equal(output.should_skip, expected, name);
+  }
+  for (const [files, expected] of lockfileCases) {
+    comparison = files && { files };
+    const { output } = await runAction({});
+    assert.deepEqual(output, { should_skip: 'false', changes_lockfile: expected }, JSON.stringify(files));
   }
   assert.notEqual((await runAction({ paths_ignore: 'docs/**' })).code, 0, 'Malformed patterns must fail the job');
   console.log(`Checked the decision to skip tests for ${cases.length} pull request diffs.`);
@@ -85,5 +108,6 @@ async function runAction(patterns) {
     stdio: 'ignore',
   });
   const code = await new Promise((resolve) => child.on('close', resolve));
-  return { code, output: await fs.readFile(outputPath, 'utf8') };
+  const lines = (await fs.readFile(outputPath, 'utf8')).trim().split('\n');
+  return { code, output: Object.fromEntries(lines.map((line) => line.split('='))) };
 }
