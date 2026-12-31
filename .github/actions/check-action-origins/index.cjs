@@ -4,30 +4,28 @@ const os = require('node:os');
 const path = require('node:path');
 
 const ActionFiles = ['.github/workflows', ':(glob)**/action.yml', ':(glob)**/action.yaml'];
-const PinnedAction = /[\w.-]+\/[\w./-]+@[0-9a-f]{40}/gu;
+const PinnedAction = /([\w.-]+\/[\w.-]+)(?:\/[\w./-]+)?(@[0-9a-f]{40})/gu;
 const EmptyTree = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 const ServerUrl = process.env.GITHUB_SERVER_URL;
 const GitTimeoutMilliseconds = 120_000;
 
 try {
-  for (const pinnedAction of listActionsOfChangedFiles()) {
-    const [actionPath, commit] = pinnedAction.split('@');
-    const repository = actionPath.split('/').slice(0, 2).join('/');
-    report(pinnedAction, () => checkOrigin(repository, commit));
+  for (const pinnedCommit of listPinnedCommitsOfChangedFiles()) {
+    report(pinnedCommit, () => checkOrigin(...pinnedCommit.split('@')));
   }
 } catch (error) {
   console.log(`::warning::The origins of changed GitHub Actions were not checked: ${error.message}`);
 }
 
-function report(pinnedAction, check) {
+function report(pinnedCommit, check) {
   try {
-    console.log(`${check()}: ${pinnedAction}`);
+    console.log(`${check()}: ${pinnedCommit}`);
   } catch (error) {
-    console.log(`::warning::Origin not checked: ${pinnedAction}: ${error.message}`);
+    console.log(`::warning::Origin not checked: ${pinnedCommit}: ${error.message}`);
   }
 }
 
-function listActionsOfChangedFiles() {
+function listPinnedCommitsOfChangedFiles() {
   const { base, fetchedCommits, head } = commitsToCompare();
   return withTemporaryDirectory((directory) => {
     const inRepository = ['-C', directory];
@@ -40,7 +38,10 @@ function listActionsOfChangedFiles() {
     const changes = git([...inRepository, ...diff, base, head, '--', ...ActionFiles], { env: jobTokenEnv() });
     // The actions of unchanged lines count too, because a change elsewhere in the file can put them into use.
     const lines = changes.split('\n').filter((line) => !line.startsWith('-'));
-    return new Set(lines.flatMap((line) => line.match(PinnedAction) ?? []));
+    // The actions of one repository, such as codeql-action, share a commit.
+    return new Set(
+      Array.from(lines.join('\n').matchAll(PinnedAction), ([, repository, commit]) => repository + commit)
+    );
   });
 }
 
