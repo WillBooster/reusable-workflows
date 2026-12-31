@@ -15,8 +15,8 @@ jobs:
     runs-on: ${{ (toJSON(github.event.repository.private) == 'false' && 'ubuntu-latest') || fromJSON('["self-hosted", "small"]') }}
     timeout-minutes: 15
     steps:
-      # For the repositories without the shared test.yml. It reads the change as text and runs nothing of it. A caller that
-      # does not grant `contents: read` gets the warning that nothing was checked.
+      # For the repositories without the shared test.yml. It reads the change as text and runs nothing of it. A caller in
+      # a private repository that does not grant `contents: read` gets the warning that nothing was checked.
       - id: action_origins
         name: Check the origins of changed GitHub Actions
         # Only a commit from elsewhere must fail the job, not a crash or a timeout.
