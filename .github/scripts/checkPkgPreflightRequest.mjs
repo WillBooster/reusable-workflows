@@ -38,7 +38,10 @@ const stubs = {
   git: `case "$1" in
   fetch) count="$(cat fetches 2> /dev/null || echo 0)"; echo "$((count + 1))" > fetches; [[ "$count" -ge "$FETCH_FAILURES" ]] ;;
   diff) printf 'M\\0%s\\0' "$CHANGED_FILE" ;;
-  show) [[ "$2" != "FETCH_HEAD:$ADDED_FILE" && "$2" != *:lib/uv.lock ]] || { echo "fatal: path '$ADDED_FILE' exists on disk, but not in 'FETCH_HEAD'" >&2; exit 128; }
+  show) case "$2" in
+      "FETCH_HEAD:$ADDED_FILE") echo "fatal: path '$ADDED_FILE' exists on disk, but not in 'FETCH_HEAD'" >&2; exit 128 ;;
+      *:lib/uv.lock) echo "fatal: path 'lib/uv.lock' does not exist in 'HEAD'" >&2; exit 128 ;;
+    esac
     echo "$2" ;;
 esac`,
   curl: `for argument in "$@"; do [[ "$argument" != @* ]] || cp "\${argument#@}" sent.json; done
