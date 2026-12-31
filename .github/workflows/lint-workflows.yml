@@ -27,7 +27,7 @@ jobs:
         run: |
           git init --quiet .
           : # The change may have replaced the checker as well. It fetches the change by itself.
-          timeout 120 git fetch --quiet --depth 1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" main && git show FETCH_HEAD:.github/actions/check-action-origins/index.cjs > check.cjs || {
+          timeout 120 git fetch --quiet --depth 1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/main && git show FETCH_HEAD:.github/actions/check-action-origins/index.cjs > check.cjs || {
             echo '::warning::The origins of changed GitHub Actions were not checked: the checker could not be read from main.'
             exit 0
           }
