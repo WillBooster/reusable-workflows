@@ -252,14 +252,15 @@ jobs:
             ${{ steps.env-info.outputs.runner }} install
           fi
 
-      # Only now, because install scripts of dependencies must not be able to read it.
-      - name: Let Git use the job token
+      # Git reads the token from the environment, so install scripts never find it on disk, not even those of an install
+      # inside a later step. The empty value turns off the helpers of the runner.
+      - name: Let Git use GITHUB_TOKEN
         run: |
-          git config --local "http.$GITHUB_SERVER_URL/.extraheader" "AUTHORIZATION: basic $(printf 'x-access-token:%s' "$JOB_TOKEN" | base64 | tr -d '\n')"
-        env:
-          JOB_TOKEN: ${{ github.token }}
+          git config --local "credential.$GITHUB_SERVER_URL.helper" ''
+          git config --local --add "credential.$GITHUB_SERVER_URL.helper" '!f() { if [ "$1" = get ]; then printf "username=x-access-token\npassword=%s\n" "$GITHUB_TOKEN"; fi; }; f'
       # Secrets are passed via env and written with printf so that quotes or backslashes in
-      # their values cannot break out of the shell command. Like the job token, they come after the install.
+      # their values cannot break out of the shell command. Install scripts must not read them, so
+      # they come after the install and must not replace the registry configs generated above.
       - if: ${{ inputs.file_path_1 && env.HAS_FILE_CONTENT_1 == 'true' }}
         run: printf '%s\n' "$FILE_CONTENT_1" > "$FILE_PATH_1"
         env:
@@ -314,8 +315,8 @@ jobs:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
 
       - if: ${{ always() }}
-        name: Take the job token from Git
-        run: git config --local --unset-all "http.$GITHUB_SERVER_URL/.extraheader" || true
+        name: Remove the settings for GITHUB_TOKEN from Git
+        run: git config --local --remove-section "credential.$GITHUB_SERVER_URL" || true
       - if: ${{ always() }}
         name: Delete credential files
         run: |
