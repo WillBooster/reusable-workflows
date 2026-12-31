@@ -28,24 +28,30 @@ function report(pinnedAction, check) {
 }
 
 function listNewActions() {
-  const event = JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
-  const base = event.pull_request?.base.sha ?? event.before;
-  const head = process.env.GITHUB_SHA;
-  // Without a base, such as in a manual run, every action is new.
-  const commits = base && !/^0+$/u.test(base) ? [base, head] : [EmptyTree, head];
+  const { base, fetchedCommits, head } = commitsToCompare();
   return withTemporaryDirectory((directory) => {
     const inRepository = ['-C', directory];
     git(['init', '--quiet', '--bare', directory]);
     git([...inRepository, 'remote', 'add', 'origin', `${ServerUrl}/${process.env.GITHUB_REPOSITORY}`]);
     // Git downloads the files that the diff needs, and no others.
-    const fetch = ['fetch', '--quiet', '--no-tags', '--depth=1', '--filter=blob:none', 'origin'];
-    git([...inRepository, ...fetch, ...commits.filter((commit) => commit !== EmptyTree)], { env: jobTokenEnv() });
+    const fetch = ['fetch', '--quiet', '--no-tags', '--depth=2', '--filter=blob:none', 'origin'];
+    git([...inRepository, ...fetch, ...fetchedCommits], { env: jobTokenEnv() });
     const diff = ['diff', '--text', '--no-color', '--no-ext-diff', '--no-renames', '--unified=0'];
-    const changes = git([...inRepository, ...diff, ...commits, '--', ...ActionFiles], { env: jobTokenEnv() });
+    const changes = git([...inRepository, ...diff, base, head, '--', ...ActionFiles], { env: jobTokenEnv() });
     // An added comment costs only a needless check.
     const addedLines = changes.split('\n').filter((line) => line.startsWith('+'));
     return new Set(addedLines.flatMap((line) => line.match(PinnedAction) ?? []));
   });
+}
+
+function commitsToCompare() {
+  const { before, pull_request: pullRequest } = JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
+  const head = process.env.GITHUB_SHA;
+  // The merge commit of a pull request also contains what its base branch has got since the event's base commit.
+  if (pullRequest) return { base: `${head}^1`, fetchedCommits: [head], head };
+  if (before && !/^0+$/u.test(before)) return { base: before, fetchedCommits: [before, head], head };
+  // Without a base, such as in a manual run, every action is new.
+  return { base: EmptyTree, fetchedCommits: [head], head };
 }
 
 /** Only for the repository of the job: the repositories of the actions must not receive the token. */
@@ -74,7 +80,7 @@ function checkOrigin(repository, commit) {
     const listBranches = ['-C', directory, 'for-each-ref', '--count=1', `--contains=${commit}`, 'refs/heads'];
     return git(listBranches, { env, expectedFailure: /no such commit/u })
       ? `Origin confirmed on a branch of ${repository}`
-      : `::warning::On no branch of ${repository}, so someone else may have published it; use the commit of an official release`;
+      : `::warning::On no branch of ${repository}, so someone else may have published it; do not use it unless the publisher confirms it`;
   });
 }
 

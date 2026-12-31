@@ -88,7 +88,8 @@ jobs:
           paths_ignore: ${{ inputs.paths_ignore }}
           paths: ${{ inputs.paths }}
       # Not in the `test` job, which is skipped when only files outside `paths` change, such as workflows.
-      - name: Check the origins of changed GitHub Actions
+      - if: ${{ !cancelled() }}
+        name: Check the origins of changed GitHub Actions
         continue-on-error: true
         timeout-minutes: 10
         uses: WillBooster/reusable-workflows/.github/actions/check-action-origins@main

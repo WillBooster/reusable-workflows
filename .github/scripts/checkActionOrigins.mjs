@@ -38,7 +38,7 @@ try {
       confirmed('owner/action', released),
       { baseContent: use('owner/action', released).replace('- uses', '# - uses') },
     ],
-    ['no base', use('owner/action', old), confirmed('owner/action', old), { base: '0'.repeat(40) }],
+    ['no base', use('owner/action', old), confirmed('owner/action', old), { before: '0'.repeat(40) }],
     ['no action', 'jobs: {}\n', ''],
     ['a commit that only a tag has', use('owner/action', tagged), foreign(tagged)],
     ['a commit of a fork', use('owner/action', forked), foreign(forked)],
@@ -47,7 +47,7 @@ try {
       'a missing base',
       use('owner/action', released),
       /^::warning::The origins .* were not checked: /u,
-      { base: 'f'.repeat(40) },
+      { before: 'f'.repeat(40) },
     ],
   ];
   for (const [name, content, expected, options] of cases) {
@@ -66,12 +66,12 @@ async function check(content, options) {
   await fs.mkdir(path.dirname(workflow), { recursive: true });
   git(directory, 'init', '--quiet');
   await fs.writeFile(workflow, options.baseContent);
-  const base = commit(directory);
+  commit(directory);
   await fs.writeFile(workflow, content);
   const head = commit(directory);
 
   const eventPath = path.join(directory, 'event.json');
-  await fs.writeFile(eventPath, JSON.stringify({ pull_request: { base: { sha: options.base ?? base } } }));
+  await fs.writeFile(eventPath, JSON.stringify(options.before ? { before: options.before } : { pull_request: {} }));
   const result = spawnSync('node', [path.resolve('.github/actions/check-action-origins/index.cjs')], {
     cwd: root,
     encoding: 'utf8',
