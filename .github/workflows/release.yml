@@ -405,22 +405,20 @@ jobs:
           node --input-type=commonjs -e '
             const fs = require("node:fs");
             const path = ".releaserc.json";
-            if (!fs.existsSync(path)) {
-              console.log(`::warning::${path} does not exist, so commits such as chore release nothing by themselves.`);
+            const config = fs.existsSync(path) ? JSON.parse(fs.readFileSync(path, "utf8")) : {};
+            if (!config.plugins) {
+              console.log(`::warning::${path} lists no plugins, so commits such as chore release nothing by themselves.`);
               process.exit();
             }
-            const config = JSON.parse(fs.readFileSync(path, "utf8"));
             const analyzer = "@semantic-release/commit-analyzer";
-            const defaultPlugins = [analyzer, "@semantic-release/release-notes-generator", "@semantic-release/npm", "@semantic-release/github"];
-            const plugins = config.plugins ?? defaultPlugins;
-            const options = plugins.map((plugin) => [plugin].flat()).find(([name]) => (name.path ?? name) === analyzer)?.[1];
+            const options = config.plugins.map((plugin) => [plugin].flat()).find(([name]) => (name.path ?? name) === analyzer)?.[1];
             const releaseRules = [{ breaking: true, release: "major" }, { type: "feat", release: "minor" }, { release: "patch" }];
             // The default parser of the analyzer does not see the breaking change in a header such as "feat!: x".
             const parserOpts = {
               breakingHeaderPattern: "^(\\w*)(?:\\((.*)\\))?!: (.*)$",
               headerPattern: "^(\\w*)(?:\\((.*)\\))?!?: (.*)$",
             };
-            config.plugins = [[analyzer, { parserOpts, ...options, releaseRules }], ...plugins];
+            config.plugins = [[analyzer, { parserOpts, ...options, releaseRules }], ...config.plugins];
             fs.writeFileSync(path, JSON.stringify(config, undefined, 2));
           '
       - if: ${{ steps.stale-check.outputs.stale != 'true' }}
