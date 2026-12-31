@@ -50,7 +50,7 @@ if (args.some((arg) => arg.startsWith('https://index.crates.io/'))) {
 } else if (args.includes('https://pkg-preflight.up.railway.app/rpc/isAdmitted')) {
   const { json } = JSON.parse(args[args.indexOf('--data-binary') + 1]);
   if (admission === undefined || !Bun.deepEquals(json, { ecosystem: 'cargo', name: 'foo', version: head })) process.exit(22);
-  console.log(admission && JSON.stringify(admission));
+  await Bun.write(args[args.indexOf('--output') + 1], admission && JSON.stringify(admission));
 } else {
   const isAdvisoryRequest = ['ecosystem=rust', 'type=reviewed', 'https://api.github.com/advisories'].every((arg) => args.includes(arg));
   if (!advisory || !isAdvisoryRequest) process.exit(22);

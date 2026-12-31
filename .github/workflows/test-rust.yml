@@ -108,20 +108,19 @@ jobs:
               $0 == "source = \"registry+https://github.com/rust-lang/crates.io-index\"" || $0 == "source = \"sparse+https://index.crates.io/\"" { print name, version }' |
               tr -d '"' | sort -u
           }
-          # Any failure to confirm the admission leaves the decision to the advisories. The loop replaces the option
-          # `--retry`, which would write the response after the incomplete one of a failed attempt.
+          # Any failure to confirm the admission leaves the decision to the advisories. The response goes to a file,
+          # because curl can remove the incomplete response of a failed attempt only from a file.
           is_admitted() {
-            local request response
+            local request response_file status=1
             request="$(jq --null-input --arg name "$1" --arg version "$2" '{json: {ecosystem: "cargo", $name, $version}}')"
-            for _ in 1 2 3; do
-              if response="$(curl --connect-timeout 10 --max-time 60 --fail --show-error --silent \
-                -H 'content-type: application/json' --data-binary "$request" https://pkg-preflight.up.railway.app/rpc/isAdmitted)"; then
-                # jq 1.6 exits with 0 for an empty response, so only its output counts.
-                [[ "$(jq '.json.isAdmitted' <<< "$response")" == true ]]
-                return
-              fi
-            done
-            return 1
+            response_file="$(mktemp)"
+            if curl --connect-timeout 10 --max-time 60 --fail --show-error --silent --retry 5 --output "$response_file" \
+              -H 'content-type: application/json' --data-binary "$request" https://pkg-preflight.up.railway.app/rpc/isAdmitted; then
+              # jq 1.6 exits with 0 for an empty response, so only its output counts.
+              [[ "$(jq '.json.isAdmitted' "$response_file")" == true ]] && status=0
+            fi
+            rm -f "$response_file"
+            return "$status"
           }
           # Any failure to confirm the fix, such as an API error, leaves the version rejected. Advisories omit
           # the build metadata of a version, and crates.io refuses a second version that differs only in it.
