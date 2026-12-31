@@ -165,8 +165,8 @@ jobs:
       # Before the toolchain is set up, because cargo runs the build scripts and procedural macros of the crates.
       - name: Inspect dependency lockfile changes
         run: |
-          # This uploads changed lockfile contents to pkg-preflight, a WillBooster internal service. The Contents API
-          # is used, because raw.githubusercontent.com limits requests per IP address, which shared runners exceed.
+          # This uploads changed lockfiles to pkg-preflight, a WillBooster internal service, and each uv.lock with the
+          # pyproject.toml and uv.toml beside it when any of them changed. The Contents API is used, because raw.githubusercontent.com limits requests per IP address, which shared runners exceed.
           inspect() {
             curl --fail --show-error --silent --max-time 60 --retry 5 --retry-all-errors --retry-delay 2 \
               -H "authorization: Bearer ${GITHUB_TOKEN}" \

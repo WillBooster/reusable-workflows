@@ -284,7 +284,8 @@ jobs:
 
       - name: Inspect dependency lockfile changes
         run: |
-          # PkgPreflight is a WillBooster internal service; this uploads changed lockfile contents before install.
+          # PkgPreflight is a WillBooster internal service; this uploads changed lockfiles before install, and
+          # each uv.lock with the pyproject.toml and uv.toml beside it when any of them changed.
           # Fetch the bootstrap via the authenticated Contents API (5000 req/h/token) instead of anonymous
           # raw.githubusercontent.com, whose per-IP limit rate-limits shared runners with 429s. Still pinned to
           # WORKFLOW_SHA for integrity; retry transient failures so a momentary blip doesn't fail the job.

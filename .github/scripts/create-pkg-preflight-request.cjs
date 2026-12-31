@@ -51,7 +51,7 @@ for (let index = 0; index < changedFiles.length; index += MaxFilesPerRequest) {
   const files = changedFiles.slice(index, index + MaxFilesPerRequest).map((file) => ({
     path: file.path,
     // Keep these undefined for new/deleted files because the API schema accepts an optional string, not null.
-    before: readBaseFile(file.beforePath ?? file.path),
+    before: readFileAt('FETCH_HEAD', file.beforePath ?? file.path),
     // Deleted lockfiles have no `after` content; pkg-preflight uses their `before` packages as the
     // baseline for replacement lockfiles (e.g. a yarn-to-bun migration).
     after: file.deleted ? undefined : fs.readFileSync(file.path, 'utf8'),
@@ -239,16 +239,15 @@ function listUnchangedUvLockfiles(changedFiles, changedLockfiles) {
 
 function readUvSettings({ path: filePath, beforePath = filePath }) {
   if (path.basename(filePath) !== 'uv.lock') return undefined;
-  const readAll = (lockfilePath, read) =>
+  // From Git on both sides, because a link in the checkout could point to a file outside the repository.
+  const readAll = (revision, lockfilePath) =>
     Object.fromEntries(
-      UvSettingFileNames.map((fileName) => [fileName, read(path.join(path.dirname(lockfilePath), fileName))])
+      UvSettingFileNames.map((fileName) => [
+        fileName,
+        readFileAt(revision, path.join(path.dirname(lockfilePath), fileName)),
+      ])
     );
-  return {
-    before: readAll(beforePath, readBaseFile),
-    after: readAll(filePath, (settingPath) =>
-      fs.existsSync(settingPath) ? fs.readFileSync(settingPath, 'utf8') : undefined
-    ),
-  };
+  return { before: readAll('FETCH_HEAD', beforePath), after: readAll('HEAD', filePath) };
 }
 
 function isLockfilePath(filePath) {
@@ -313,15 +312,15 @@ function postRequest(requestPath) {
   return { response: fs.readFileSync(responsePath, 'utf8') };
 }
 
-function readBaseFile(filePath) {
+function readFileAt(revision, filePath) {
   try {
-    return execFileSync('git', ['show', `FETCH_HEAD:${filePath}`], {
+    return execFileSync('git', ['show', `${revision}:${filePath}`], {
       encoding: 'utf8',
       maxBuffer: 64 * 1024 * 1024,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
   } catch (error) {
-    // A file that the base does not have is normal.
+    // A file that the revision does not have is normal.
     if (!/ (?:does not exist|exists on disk, but not) in /u.test(error.stderr)) console.error(error.message);
     return undefined;
   }

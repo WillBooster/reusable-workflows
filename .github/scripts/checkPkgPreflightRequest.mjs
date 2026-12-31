@@ -38,8 +38,8 @@ const stubs = {
   git: `case "$1" in
   fetch) count="$(cat fetches 2> /dev/null || echo 0)"; echo "$((count + 1))" > fetches; [[ "$count" -ge "$FETCH_FAILURES" ]] ;;
   diff) printf 'M\\0%s\\0' "$CHANGED_FILE" ;;
-  show) [[ "$2" != *uv.toml ]] || { echo "fatal: path '\${2#FETCH_HEAD:}' exists on disk, but not in 'FETCH_HEAD'" >&2; exit 128; }
-    echo "base of \${2#FETCH_HEAD:}" ;;
+  show) [[ "$2" != FETCH_HEAD:*uv.toml ]] || { echo "fatal: path 'uv.toml' exists on disk, but not in 'FETCH_HEAD'" >&2; exit 128; }
+    echo "$2" ;;
 esac`,
   curl: `while [[ $# -gt 0 && "$1" != --output ]]; do shift; done
 [[ -s responses && $# -gt 1 ]] || { [[ "$*" == *"--write-out %{http_code}"* ]] && printf "$HTTP_STATUS"; exit 22; }
@@ -58,29 +58,24 @@ try {
     else assert.equal(result.stderr, '', name);
     assert.equal(result.stdout.includes('::warning::'), input.event === push, name);
   }
-  const uvFiles = {
-    'app/uv.lock': 'version = 1',
-    'app/pyproject.toml': '[tool.uv]',
-    'app/uv.toml': 'no-build = true',
-    'lib/pyproject.toml': '[project]',
-  };
+  const files = { 'app/uv.lock': 'version = 1' };
   for (const [changed, isSent] of [
     ['app/uv.lock', true],
     ['app/pyproject.toml', true],
     ['app/uv.toml', true],
     ['lib/pyproject.toml', false],
   ]) {
-    const result = await runScript({ event: pullRequest, responses: ['none'], changed, files: uvFiles });
+    const result = await runScript({ event: pullRequest, responses: ['none'], changed, files });
     assert.equal(result.status, 0, `${changed}: ${result.stderr}`);
     // The base has no `uv.toml`, which must not look like an error.
     assert.equal(result.stderr, '', changed);
     const request = {
       path: 'app/uv.lock',
-      before: 'base of app/uv.lock\n',
-      after: uvFiles['app/uv.lock'],
+      before: 'FETCH_HEAD:app/uv.lock\n',
+      after: files['app/uv.lock'],
       uvSettings: {
-        before: { 'pyproject.toml': 'base of app/pyproject.toml\n' },
-        after: { 'pyproject.toml': uvFiles['app/pyproject.toml'], 'uv.toml': uvFiles['app/uv.toml'] },
+        before: { 'pyproject.toml': 'FETCH_HEAD:app/pyproject.toml\n' },
+        after: { 'pyproject.toml': 'HEAD:app/pyproject.toml\n', 'uv.toml': 'HEAD:app/uv.toml\n' },
       },
     };
     assert.deepEqual(result.sent, isSent ? [request] : [], changed);
