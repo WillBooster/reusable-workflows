@@ -15,6 +15,8 @@ try {
   for (const pinnedCommit of listPinnedCommitsOfChangedFiles()) {
     report(pinnedCommit, () => checkOrigin(...pinnedCommit.split('@')));
   }
+  // Not the exit status, which also tells of a crash or a timeout: those must not stop anything.
+  if (process.exitCode && process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, 'foreign=true\n');
 } catch (error) {
   console.log(`::warning::The origins of changed GitHub Actions were not checked: ${error.message}`);
 }
@@ -69,9 +71,9 @@ function jobTokenEnv() {
 }
 
 /**
- * GitHub serves the commits of a fork under the name of the original repository as well, and a tag can be moved to such a
- * commit. So neither that the commit can be fetched nor that a tag points to it shows who published it. Only those who
- * may push to the original repository can put a commit on one of its branches.
+ * GitHub serves the commits of a fork under the name of the original repository as well, so that a commit can be fetched
+ * does not show who published it. Only those who may push to the original repository can put a commit on one of its
+ * branches. A tag can be moved to a commit of a fork, but some projects also release commits that only a tag has.
  */
 function checkOrigin(repository, commit) {
   return withTemporaryDirectory((directory) => {
@@ -80,10 +82,12 @@ function checkOrigin(repository, commit) {
     // Without trees and files, nothing of the action itself is downloaded.
     git(['clone', '--quiet', '--bare', '--filter=tree:0', `https://github.com/${repository}`, directory], { env });
     // The clone has only the commits of branches and tags.
-    const listBranches = ['-C', directory, 'for-each-ref', '--count=1', `--contains=${commit}`, 'refs/heads'];
-    return git(listBranches, { env, expectedFailure: /no such commit/u })
-      ? `Origin confirmed on a branch of ${repository}`
-      : `::warning::On no branch of ${repository}, so someone else may have published it; do not use it unless the publisher confirms it`;
+    const listRefs = ['-C', directory, 'for-each-ref', '--format=%(refname)', `--contains=${commit}`];
+    const refs = git(listRefs, { env, expectedFailure: /no such commit/u });
+    if (/^refs\/heads\//mu.test(refs)) return `Origin confirmed on a branch of ${repository}`;
+    if (refs) return `::warning::Only a tag of ${repository} has this commit, so check that its publisher released it`;
+    process.exitCode = 1;
+    return `::error::No branch or tag of ${repository} has this commit, so it may come from someone else's fork. Pin the commit of a release instead, which \`git ls-remote --tags https://github.com/${repository}\` lists (the line that ends with ^{} if a tag has two)`;
   });
 }
 

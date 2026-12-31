@@ -19,7 +19,7 @@ try {
   git(action, 'checkout', '--quiet', '-b', 'releases/v1');
   const released = commit(action);
   git(action, 'checkout', '--quiet', '--detach');
-  // GitHub serves such commits as well, whether a tag was moved to them or they belong to a pull request from a fork.
+  // GitHub serves such commits as well.
   const tagged = commit(action);
   git(action, 'tag', 'v2');
   const forked = commit(action);
@@ -27,7 +27,7 @@ try {
   git(action, 'checkout', '--quiet', 'main');
 
   const confirmed = (name, sha) => `Origin confirmed on a branch of owner/action: ${name}@${sha}\n`;
-  const foreign = (sha) => new RegExp(`^::warning::On no branch of owner/action, .*: owner/action@${sha}\n$`, 'u');
+  const foreign = (sha) => new RegExp(`^::error::No branch or tag of owner/action .*: owner/action@${sha}\n$`, 'u');
   const cases = [
     ['a release on another branch', use('owner/action', released), confirmed('owner/action', released)],
     ['an action in a directory', use('owner/action/sub', released), confirmed('owner/action', released)],
@@ -47,8 +47,12 @@ try {
     ],
     ['no base', use('owner/action', old), confirmed('owner/action', old), { before: '0'.repeat(40) }],
     ['no action', 'jobs: {}\n', ''],
-    ['a commit that only a tag has', use('owner/action', tagged), foreign(tagged)],
-    ['a commit of a fork', use('owner/action', forked), foreign(forked)],
+    [
+      'a commit that only a tag has',
+      use('owner/action', tagged),
+      new RegExp(`^::warning::Only a tag of owner/action .*: owner/action@${tagged}\n$`, 'u'),
+    ],
+    ['a commit of a fork', use('owner/action', forked), foreign(forked), { isForeign: true }],
     ['a missing repository', use('owner/gone', old), /^::warning::Origin not checked: owner\/gone@/u],
     [
       'a missing base',
@@ -58,7 +62,8 @@ try {
     ],
   ];
   for (const [name, content, expected, options] of cases) {
-    const output = await check(content, { baseContent: use('owner/action', old), ...options });
+    const { isForeign, output } = await check(content, { baseContent: use('owner/action', old), ...options });
+    assert.equal(isForeign, options?.isForeign ?? false, name);
     if (typeof expected === 'string') assert.equal(output, expected, name);
     else assert.match(output, expected, name);
   }
@@ -78,6 +83,8 @@ async function check(content, options) {
   const head = commit(directory);
 
   const eventPath = path.join(directory, 'event.json');
+  const outputPath = path.join(directory, 'output');
+  await fs.writeFile(outputPath, '');
   await fs.writeFile(eventPath, JSON.stringify(options.before ? { before: options.before } : { pull_request: {} }));
   const result = spawnSync('node', [path.resolve('.github/actions/check-action-origins/index.cjs')], {
     cwd: root,
@@ -87,14 +94,16 @@ async function check(content, options) {
       GIT_CONFIG_GLOBAL: gitConfig,
       GIT_TRACE_PACKET: gitTrace,
       GITHUB_EVENT_PATH: eventPath,
+      GITHUB_OUTPUT: outputPath,
       GITHUB_REPOSITORY: `owner/${path.basename(directory)}`,
       GITHUB_SERVER_URL: 'https://github.com',
       GITHUB_SHA: head,
       RUNNER_TEMP: root,
     },
   });
-  assert.equal(result.status, 0, result.stderr);
-  return result.stdout;
+  const isForeign = (await fs.readFile(outputPath, 'utf8')) === 'foreign=true\n';
+  assert.equal(result.status, isForeign ? 1 : 0, result.stderr);
+  return { isForeign, output: result.stdout };
 }
 
 function use(action, sha) {
