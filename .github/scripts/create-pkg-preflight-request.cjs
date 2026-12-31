@@ -20,6 +20,8 @@ const KnownLockfileNames = new Set([
   'pylock.toml',
   'requirements.txt',
 ]);
+// These can let uv build packages from source, also when the lockfile stays the same.
+const UvSettingFileNames = ['pyproject.toml', 'uv.toml'];
 
 const event = readGitHubEvent();
 const base = event?.pull_request?.base?.sha ?? event?.before ?? process.env.GITHUB_BASE_REF;
@@ -32,9 +34,11 @@ if (baseFetchError) {
   process.exit(0);
 }
 
-const changedFiles = listChangedFiles(event).filter(
+const allChangedFiles = listChangedFiles(event);
+const changedLockfiles = allChangedFiles.filter(
   (file) => isLockfilePath(file.path) || (file.beforePath !== undefined && isLockfilePath(file.beforePath))
 );
+const changedFiles = [...changedLockfiles, ...listUnchangedUvLockfiles(allChangedFiles, changedLockfiles)];
 if (changedFiles.length === 0) {
   console.log('No supported lockfile changes found.');
   process.exit(0);
@@ -51,6 +55,7 @@ for (let index = 0; index < changedFiles.length; index += MaxFilesPerRequest) {
     // Deleted lockfiles have no `after` content; pkg-preflight uses their `before` packages as the
     // baseline for replacement lockfiles (e.g. a yarn-to-bun migration).
     after: file.deleted ? undefined : fs.readFileSync(file.path, 'utf8'),
+    uvSettings: readUvSettings(file),
   }));
   fs.writeFileSync(path.join(requestDir, `${index / MaxFilesPerRequest}.json`), JSON.stringify({ json: { files } }));
 }
@@ -215,6 +220,35 @@ function listGitChangedFiles() {
   }
 
   return changedFiles;
+}
+
+function listUnchangedUvLockfiles(changedFiles, changedLockfiles) {
+  const settingPaths = changedFiles
+    .flatMap((file) => [file.path, file.beforePath])
+    .filter((filePath) => filePath && UvSettingFileNames.includes(path.basename(filePath)));
+  const lockfilePaths = new Set(settingPaths.map((filePath) => path.join(path.dirname(filePath), 'uv.lock')));
+  return [...lockfilePaths]
+    .filter(
+      (lockfilePath) =>
+        isLockfilePath(lockfilePath) &&
+        fs.existsSync(lockfilePath) &&
+        !changedLockfiles.some((file) => file.path === lockfilePath)
+    )
+    .map((lockfilePath) => ({ path: lockfilePath }));
+}
+
+function readUvSettings({ path: filePath, beforePath = filePath }) {
+  if (path.basename(filePath) !== 'uv.lock') return undefined;
+  const readAll = (lockfilePath, read) =>
+    Object.fromEntries(
+      UvSettingFileNames.map((fileName) => [fileName, read(path.join(path.dirname(lockfilePath), fileName))])
+    );
+  return {
+    before: readAll(beforePath, readBaseFile),
+    after: readAll(filePath, (settingPath) =>
+      fs.existsSync(settingPath) ? fs.readFileSync(settingPath, 'utf8') : undefined
+    ),
+  };
 }
 
 function isLockfilePath(filePath) {

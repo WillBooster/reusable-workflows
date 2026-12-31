@@ -37,8 +37,8 @@ const cases = [
 const stubs = {
   git: `case "$1" in
   fetch) count="$(cat fetches 2> /dev/null || echo 0)"; echo "$((count + 1))" > fetches; [[ "$count" -ge "$FETCH_FAILURES" ]] ;;
-  diff) printf 'M\\0bun.lock\\0' ;;
-  show) echo '{}' ;;
+  diff) printf 'M\\0%s\\0' "$CHANGED_FILE" ;;
+  show) echo "base of \${2#FETCH_HEAD:}" ;;
 esac`,
   curl: `while [[ $# -gt 0 && "$1" != --output ]]; do shift; done
 [[ -s responses && $# -gt 1 ]] || { [[ "$*" == *"--write-out %{http_code}"* ]] && printf "$HTTP_STATUS"; exit 22; }
@@ -57,12 +57,50 @@ try {
     else assert.equal(result.stderr, '', name);
     assert.equal(result.stdout.includes('::warning::'), input.event === push, name);
   }
-  console.log(`Checked the pkg-preflight request for ${cases.length} outcomes.`);
+  for (const [changed, paths] of [
+    ['app/uv.lock', ['app/uv.lock']],
+    ['app/pyproject.toml', ['app/uv.lock']],
+    ['app/uv.toml', ['app/uv.lock']],
+    ['lib/pyproject.toml', []],
+  ]) {
+    const input = { event: pullRequest, responses: ['none'], changed };
+    const files = {
+      'app/uv.lock': 'version = 1',
+      'app/pyproject.toml': '[tool.uv]',
+      'lib/pyproject.toml': '[project]',
+    };
+    const result = await runScript({ ...input, files });
+    assert.equal(result.status, 0, `${changed}: ${result.stderr}`);
+    assert.deepEqual(
+      result.sent,
+      paths.map((lockfilePath) => ({
+        path: lockfilePath,
+        before: 'base of app/uv.lock\n',
+        after: files[lockfilePath],
+        uvSettings: {
+          before: {
+            'pyproject.toml': 'base of app/pyproject.toml\n',
+            'uv.toml': 'base of app/uv.toml\n',
+          },
+          after: { 'pyproject.toml': '[tool.uv]' },
+        },
+      })),
+      changed
+    );
+  }
+  console.log(`Checked the pkg-preflight request for ${cases.length} outcomes and the settings of uv.`);
 } finally {
   await fs.rm(root, { recursive: true, force: true });
 }
 
-async function runScript({ event, responses, fetchFailures = 0, httpStatus = 503 }) {
+async function runScript({
+  event,
+  responses,
+  changed = 'bun.lock',
+  fetchFailures = 0,
+  files = { 'bun.lock': '{}' },
+  httpStatus = 503,
+}) {
   const cwd = await fs.mkdtemp(path.join(root, 'case-'));
   const bin = path.join(cwd, 'bin');
   await fs.mkdir(bin);
@@ -70,22 +108,32 @@ async function runScript({ event, responses, fetchFailures = 0, httpStatus = 503
     await fs.writeFile(path.join(bin, name), `#!/usr/bin/env bash\n${body}\n`, { mode: 0o755 });
   }
   await fs.writeFile(path.join(cwd, 'event.json'), JSON.stringify(event));
-  await fs.writeFile(path.join(cwd, 'bun.lock'), '{}');
+  for (const [name, content] of Object.entries(files)) {
+    await fs.mkdir(path.dirname(path.join(cwd, name)), { recursive: true });
+    await fs.writeFile(path.join(cwd, name), content);
+  }
   await fs.writeFile(
     path.join(cwd, 'responses'),
     responses.map((kind) => `${JSON.stringify(toResponse(kind))}\n`).join('')
   );
-  return spawnSync('node', [path.resolve('.github/scripts/create-pkg-preflight-request.cjs')], {
+  const result = spawnSync('node', [path.resolve('.github/scripts/create-pkg-preflight-request.cjs')], {
     cwd,
     encoding: 'utf8',
     env: {
       PATH: `${bin}:${process.env.PATH}`,
+      CHANGED_FILE: changed,
       FETCH_FAILURES: String(fetchFailures),
       HTTP_STATUS: String(httpStatus),
       GITHUB_EVENT_PATH: 'event.json',
       RUNNER_TEMP: cwd,
     },
   });
+  const requestPath = path.join(cwd, 'pkg-preflight-requests/0.json');
+  const sent = await fs.readFile(requestPath, 'utf8').then(
+    (request) => JSON.parse(request).json.files,
+    () => []
+  );
+  return { ...result, sent };
 }
 
 function toResponse(kind) {
