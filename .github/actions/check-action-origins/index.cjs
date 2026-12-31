@@ -5,13 +5,12 @@ const path = require('node:path');
 
 const ActionFiles = ['.github/workflows', ':(glob)**/action.yml', ':(glob)**/action.yaml'];
 const PinnedAction = /[\w.-]+\/[\w./-]+@[0-9a-f]{40}/gu;
-const RemovedUse = new RegExp(String.raw`^-\s*(?:-\s+)?uses:\s*["']?(${PinnedAction.source})`, 'gmu');
 const EmptyTree = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 const ServerUrl = process.env.GITHUB_SERVER_URL;
 const GitTimeoutMilliseconds = 120_000;
 
 try {
-  for (const pinnedAction of listNewActions()) {
+  for (const pinnedAction of listTouchedActions()) {
     const [actionPath, commit] = pinnedAction.split('@');
     const repository = actionPath.split('/').slice(0, 2).join('/');
     report(pinnedAction, () => checkOrigin(repository, commit));
@@ -28,7 +27,7 @@ function report(pinnedAction, check) {
   }
 }
 
-function listNewActions() {
+function listTouchedActions() {
   const { base, fetchedCommits, head } = commitsToCompare();
   return withTemporaryDirectory((directory) => {
     const inRepository = ['-C', directory];
@@ -39,10 +38,10 @@ function listNewActions() {
     git([...inRepository, ...fetch, ...fetchedCommits], { env: jobTokenEnv() });
     const diff = ['diff', '--text', '--no-color', '--no-ext-diff', '--no-renames', '--unified=0'];
     const changes = git([...inRepository, ...diff, base, head, '--', ...ActionFiles], { env: jobTokenEnv() });
-    // An added comment costs only a needless check, but a removed one must not hide that its action is used now.
-    const removed = [...changes.matchAll(RemovedUse)].map((match) => match[1]);
-    const added = changes.split('\n').filter((line) => line.startsWith('+'));
-    return new Set(added.flatMap((line) => line.match(PinnedAction) ?? [])).difference(new Set(removed));
+    // Also checks an action that only moved or got another comment. What the check says is true for it as well, while
+    // deciding what was in use before would need the YAML of both versions.
+    const addedLines = changes.split('\n').filter((line) => line.startsWith('+'));
+    return new Set(addedLines.flatMap((line) => line.match(PinnedAction) ?? []));
   });
 }
 

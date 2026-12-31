@@ -45,12 +45,6 @@ try {
       { baseContent: use('owner/action', old).replace('# v1', `# not owner/action@${released}`) },
     ],
     ['no base', use('owner/action', old), confirmed('owner/action', old), { before: '0'.repeat(40) }],
-    [
-      'an action in a renamed file',
-      use('owner/action', tagged),
-      '',
-      { baseContent: use('owner/action', tagged), renamed: true },
-    ],
     ['no action', 'jobs: {}\n', ''],
     ['a commit that only a tag has', use('owner/action', tagged), foreign(tagged)],
     ['a commit of a fork', use('owner/action', forked), foreign(forked)],
@@ -79,8 +73,7 @@ async function check(content, options) {
   git(directory, 'init', '--quiet');
   await fs.writeFile(workflow, options.baseContent);
   commit(directory);
-  if (options.renamed) await fs.rename(workflow, workflow.replace('.yml', '.yaml'));
-  else await fs.writeFile(workflow, content);
+  await fs.writeFile(workflow, content);
   const head = commit(directory);
 
   const eventPath = path.join(directory, 'event.json');
