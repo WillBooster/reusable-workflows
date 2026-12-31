@@ -163,7 +163,9 @@ jobs:
           # The checkout keeps no credentials, but the script fetches the base commit.
           export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
           export GIT_CONFIG_VALUE_0="authorization: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')"
-          node "$RUNNER_TEMP/create-pkg-preflight-request.cjs"
+          # Without the token, the script compares the checkout, which cargo builds, and not the current files of the
+          # pull request, which can change while this job runs.
+          env -u GITHUB_TOKEN node "$RUNNER_TEMP/create-pkg-preflight-request.cjs"
         env:
           GITHUB_TOKEN: ${{ github.token }}
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
