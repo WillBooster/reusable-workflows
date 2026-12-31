@@ -256,7 +256,7 @@ jobs:
       # inside a later step. The empty value turns off the helpers of the runner.
       - name: Let Git use GITHUB_TOKEN
         run: |
-          git config --local "credential.$GITHUB_SERVER_URL.helper" ''
+          git config --local --replace-all "credential.$GITHUB_SERVER_URL.helper" ''
           git config --local --add "credential.$GITHUB_SERVER_URL.helper" '!f() { if [ "$1" = get ]; then printf "username=x-access-token\npassword=%s\n" "$GITHUB_TOKEN"; fi; }; f'
       # Secrets are passed via env and written with printf so that quotes or backslashes in
       # their values cannot break out of the shell command. Install scripts must not read them, so
@@ -276,6 +276,7 @@ jobs:
         env:
           # Consumer hooks load env vars through wb/fnox (step-scoped; see the fnox check step above).
           FNOX_AGE_KEY: ${{ secrets.FNOX_AGE_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
           # Consumer hooks may install private packages (e.g. `bunx @willbooster-private/...`),
           # which expand these tokens from the generated .npmrc at run time.
           TAKUMI_GUARD_TOKEN: ${{ secrets.TAKUMI_GUARD_TOKEN }}
