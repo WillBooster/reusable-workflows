@@ -5,6 +5,8 @@ const path = require('node:path');
 
 const ActionFiles = ['.github/workflows', ':(glob)**/action.yml', ':(glob)**/action.yaml'];
 const PinnedAction = /([\w.-]+\/[\w.-]+)(?:\/[\w./-]+)?(@[0-9a-f]{40})/gu;
+// A line of a diff. Other lines can only mention an action, such as in a comment, or use it in a form that is not recognized.
+const UsesLine = new RegExp(`^.\\s*(?:-\\s+)?["']?uses["']?\\s*:\\s*["']?${PinnedAction.source}`, 'u');
 const EmptyTree = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 const ServerUrl = process.env.GITHUB_SERVER_URL;
 const GitTimeoutMilliseconds = 120_000;
@@ -12,8 +14,8 @@ const GitTimeoutMilliseconds = 120_000;
 const Deadline = Date.now() + 8 * 60_000;
 
 try {
-  for (const pinnedCommit of listPinnedCommitsOfChangedFiles()) {
-    report(pinnedCommit, () => checkOrigin(...pinnedCommit.split('@')));
+  for (const [pinnedCommit, isUsed] of listPinnedCommitsOfChangedFiles()) {
+    report(pinnedCommit, () => checkOrigin(...pinnedCommit.split('@'), isUsed));
   }
   // Not the exit status, which also tells of a crash or a timeout: those must not stop anything.
   if (process.exitCode && process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, 'foreign=true\n');
@@ -38,15 +40,17 @@ function listPinnedCommitsOfChangedFiles() {
     // Git downloads the files that the diff needs, and no others.
     const fetch = ['fetch', '--quiet', '--no-tags', '--depth=2', '--filter=blob:none', 'origin'];
     git([...inRepository, ...fetch, ...fetchedCommits], { env: jobTokenEnv() });
-    if (process.env.INPUT_UNLESS_IN_TEST_WORKFLOW === 'true' && callsTestWorkflow(inRepository, base)) return new Set();
+    if (process.env.INPUT_UNLESS_IN_TEST_WORKFLOW === 'true' && callsTestWorkflow(inRepository, base)) return new Map();
     const diff = ['diff', '--text', '--no-color', '--no-ext-diff', '--no-renames', '--unified=1000000'];
     const changes = git([...inRepository, ...diff, base, head, '--', ...ActionFiles], { env: jobTokenEnv() });
     // The actions of unchanged lines count too, because a change elsewhere in the file can put them into use.
     const lines = changes.split('\n').filter((line) => !line.startsWith('-'));
     // The actions of one repository, such as codeql-action, share a commit.
-    return new Set(
-      Array.from(lines.join('\n').matchAll(PinnedAction), ([, repository, commit]) => repository + commit)
-    );
+    const used = lines.map((line) => UsesLine.exec(line)).filter(Boolean);
+    const usedCommits = new Set(used.map(([, repository, commit]) => repository + commit));
+    const mentioned = lines.join('\n').matchAll(PinnedAction);
+    const pinnedCommits = new Set(Array.from(mentioned, ([, repository, commit]) => repository + commit));
+    return new Map(Array.from(pinnedCommits, (pinnedCommit) => [pinnedCommit, usedCommits.has(pinnedCommit)]));
   });
 }
 
@@ -92,7 +96,7 @@ function jobTokenEnv() {
  * does not show who published it. Only those who may push to the original repository can put a commit on one of its
  * branches. A tag can be moved to a commit of a fork, but some projects also release commits that only a tag has.
  */
-function checkOrigin(repository, commit) {
+function checkOrigin(repository, commit, isUsed) {
   return withTemporaryDirectory((directory) => {
     // Otherwise Git would fetch a missing commit from GitHub.
     const env = { GIT_NO_LAZY_FETCH: '1' };
@@ -103,8 +107,8 @@ function checkOrigin(repository, commit) {
     const refs = git(listRefs, { env, expectedFailure: /no such commit/u });
     if (/^refs\/heads\//mu.test(refs)) return `Origin confirmed on a branch of ${repository}`;
     if (refs) return `::warning::Only a tag of ${repository} has this commit, so check that its publisher released it`;
-    process.exitCode = 1;
-    return `::error::No branch or tag of ${repository} has this commit, so it may come from someone else's fork. Pin the commit of a release instead, which \`git ls-remote --tags https://github.com/${repository}\` lists (the line that ends with ^{} if a tag has two)`;
+    if (isUsed) process.exitCode = 1;
+    return `::${isUsed ? 'error' : 'warning'}::No branch or tag of ${repository} has this commit, so it may come from someone else's fork. Pin the commit of a release instead, which \`git ls-remote --tags https://github.com/${repository}\` lists (the line that ends with ^{} if a tag has two)`;
   });
 }
 

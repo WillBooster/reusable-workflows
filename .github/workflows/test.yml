@@ -131,7 +131,7 @@ jobs:
       - if: ${{ needs.pre.outputs.has_foreign_action == 'true' }}
         name: Reject actions from outside their repository
         run: |
-          echo '::error::A changed workflow uses a commit that its GitHub Action never published. The `pre` job tells which one and how to fix it.'
+          echo '::error::A changed workflow or action pins a commit that no branch or tag of its GitHub Action has. The `pre` job tells which one and how to fix it.'
           exit 1
       - if: ${{ runner.environment == 'self-hosted' }}
         run: if [[ ! $(docker ps) ]]; then sudo reboot; fi
@@ -657,10 +657,11 @@ jobs:
           name: test-artifact-${{ runner.os }}-${{ job.check_run_id }}-${{ github.run_attempt }}
           path: ${{ inputs.artifact_path }}
 
-      - if: ${{ always() && env.HAS_REGISTRY_TOKEN == 'true' }}
+      # A job that only rejects an action started nothing, and other jobs may use the same machine.
+      - if: ${{ always() && env.HAS_REGISTRY_TOKEN == 'true' && needs.pre.outputs.has_foreign_action != 'true' }}
         name: Clean up the generated registry configs
         uses: WillBooster/reusable-workflows/.github/actions/cleanup-registry-configs@main
-      - if: ${{ always() }}
+      - if: ${{ always() && needs.pre.outputs.has_foreign_action != 'true' }}
         name: Clean up pyc files, docker and ports
         run: |
           : # pyc

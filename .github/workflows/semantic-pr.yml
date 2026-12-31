@@ -28,7 +28,7 @@ jobs:
       - if: ${{ steps.action_origins.outputs.foreign == 'true' }}
         name: Reject actions from outside their repository
         run: |
-          echo '::error::A changed workflow uses a commit that its GitHub Action never published. The step above tells which one and how to fix it.'
+          echo '::error::A changed workflow or action pins a commit that no branch or tag of its GitHub Action has. The step above tells which one and how to fix it.'
           exit 1
       # Replaces amannn/action-semantic-pull-request with the same rules (its default types and the
       # conventional-changelog header patterns), so no third-party code runs with the token.
