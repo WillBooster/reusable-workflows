@@ -44,7 +44,7 @@ The `test.yml` caller's permissions must NOT be narrowed just because `test.yml`
 
 Both also skip the tests of a run whose files are the same as those of an earlier successful one. In a pull request that changes a lockfile, neither that nor the rule for each commit skips them, since the lockfile inspection of an update that was reverted and opened again must run.
 
-When `test.yml` or `test-rust.yml` skips the tests, the job that runs them is skipped as a whole, which [satisfies a required check](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-jobs-with-conditions). When `pre` fails, the tests run.
+When `test.yml` or `test-rust.yml` skips the tests, the job that runs them is skipped as a whole, which [satisfies a required check](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-jobs-with-conditions). The exception is a changed workflow or action that pins a commit that no branch or tag of the action's repository has: `test.yml` then runs the `test` job only to fail it. `semantic-pr.yml` fails for the same reason in repositories that do not call `test.yml`. In a private repository, its caller must grant `contents: read` for this check; otherwise it warns that nothing was checked. When `pre` fails, the tests run.
 
 Source checkouts use the automatically provided `GITHUB_TOKEN` (no secret needs to be passed, and self-hosted runners need no SSH deploy key). Exception: `sync.yml` pushes to the caller-supplied `DEST_GIT_URL` secret, so an SSH-form value there still needs runner SSH credentials until it is migrated to an HTTPS token URL.
 

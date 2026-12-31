@@ -66,7 +66,7 @@ try {
     ],
     [
       'a commit of a fork after a confirmed action',
-      `      - uses: owner/action@${released} # was owner/action@${forked}\n`,
+      `      - uses: 'owner/action@${released}' # was owner/action@${forked}\n`,
       new RegExp(
         `^Origin confirmed .*\n::warning::No branch or tag of owner/action .*: owner/action@${forked}\n$`,
         'u'
@@ -77,6 +77,12 @@ try {
       use('owner/action', forked),
       '',
       { baseContent: useTestWorkflow, unlessInTestWorkflow: true },
+    ],
+    [
+      'a repository that calls the test workflow of the mirror',
+      use('owner/action', forked),
+      '',
+      { baseContent: useTestWorkflow.replace('WillBooster', 'WillBoosterLab'), unlessInTestWorkflow: true },
     ],
     [
       'a change that adds the test workflow',

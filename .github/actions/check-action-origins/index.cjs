@@ -5,9 +5,9 @@ const path = require('node:path');
 
 const ActionFiles = ['.github/workflows', ':(glob)**/action.yml', ':(glob)**/action.yaml'];
 const PinnedAction = /([\w.-]+\/[\w.-]+)(?:\/[\w./-]+)?(@[0-9a-f]{40})/gu;
-// In a line of a diff, whose first character is not of the file. A `#` after a quote may be in quotes, so such a line counts
-// as code. Code can fail the check, and a comment only warns.
-const Comment = /(?<=^(?:.|[^'"]*\s))#.*$/u;
+// In a line of a diff, whose first character is not of the file. A `#` in quotes starts no comment. This tells apart what tools
+// write, not every form of YAML: who can disguise a line can also run any other code from the workflow.
+const Comment = /(?<=^(?:.|(?:[^'"]|'[^']*'|"[^"]*")*\s))#.*$/u;
 const EmptyTree = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 const ServerUrl = process.env.GITHUB_SERVER_URL;
 const GitTimeoutMilliseconds = 120_000;
