@@ -114,7 +114,7 @@ jobs:
           fixes_reviewed_advisory() {
             local name="$1" version="$2" old_version response_file="$RUNNER_TEMP/advisories.json"
             while read -r old_version; do
-              if curl --max-time 60 --fail --show-error --silent --retry 5 --retry-max-time 60 --output "$response_file" --get \
+              if curl --max-time 60 --fail --show-error --silent --retry 5 --retry-max-time 120 --output "$response_file" --get \
                 -H "authorization: Bearer $GITHUB_TOKEN" -d ecosystem=rust -d type=reviewed -d per_page=100 \
                 --data-urlencode "affects=$name@$old_version" https://api.github.com/advisories &&
                 jq --exit-status --arg name "$name" --arg version "$version" 'any(.[]; .withdrawn_at == null and any(.vulnerabilities[];
