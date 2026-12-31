@@ -38,10 +38,11 @@ const stubs = {
   git: `case "$1" in
   fetch) count="$(cat fetches 2> /dev/null || echo 0)"; echo "$((count + 1))" > fetches; [[ "$count" -ge "$FETCH_FAILURES" ]] ;;
   diff) printf 'M\\0%s\\0' "$CHANGED_FILE" ;;
-  show) [[ "$2" != FETCH_HEAD:*uv.toml ]] || { echo "fatal: path 'uv.toml' exists on disk, but not in 'FETCH_HEAD'" >&2; exit 128; }
+  show) [[ "$2" != "FETCH_HEAD:$ADDED_FILE" ]] || { echo "fatal: path '$ADDED_FILE' exists on disk, but not in 'FETCH_HEAD'" >&2; exit 128; }
     echo "$2" ;;
 esac`,
-  curl: `while [[ $# -gt 0 && "$1" != --output ]]; do shift; done
+  curl: `for argument in "$@"; do [[ "$argument" != @* ]] || cp "\${argument#@}" sent.json; done
+while [[ $# -gt 0 && "$1" != --output ]]; do shift; done
 [[ -s responses && $# -gt 1 ]] || { [[ "$*" == *"--write-out %{http_code}"* ]] && printf "$HTTP_STATUS"; exit 22; }
 head -n 1 responses > "$2"
 if [[ "$(wc -l < responses)" -gt 1 ]]; then sed 1d responses > rest; mv rest responses; fi`,
@@ -59,26 +60,30 @@ try {
     assert.equal(result.stdout.includes('::warning::'), input.event === push, name);
   }
   const files = { 'app/uv.lock': 'version = 1' };
-  for (const [changed, isSent] of [
-    ['app/uv.lock', true],
-    ['app/pyproject.toml', true],
-    ['app/uv.toml', true],
-    ['lib/pyproject.toml', false],
+  for (const [changed, added] of [
+    ['app/uv.lock'],
+    ['app/pyproject.toml'],
+    ['app/uv.toml'],
+    ['app/uv.toml', 'app/uv.toml'],
+    ['lib/pyproject.toml'],
   ]) {
-    const result = await runScript({ event: pullRequest, responses: ['none'], changed, files });
+    const result = await runScript({ event: pullRequest, responses: ['none'], added, changed, files });
     assert.equal(result.status, 0, `${changed}: ${result.stderr}`);
-    // The base has no `uv.toml`, which must not look like an error.
+    // A setting file that the base does not have must not look like an error.
     assert.equal(result.stderr, '', changed);
+    const settingsAt = (revision) => ({
+      'pyproject.toml': `${revision}:app/pyproject.toml\n`,
+      'uv.toml': `${revision}:app/uv.toml\n`,
+    });
+    const before = settingsAt('FETCH_HEAD');
+    if (added) delete before['uv.toml'];
     const request = {
       path: 'app/uv.lock',
       before: 'FETCH_HEAD:app/uv.lock\n',
       after: files['app/uv.lock'],
-      uvSettings: {
-        before: { 'pyproject.toml': 'FETCH_HEAD:app/pyproject.toml\n' },
-        after: { 'pyproject.toml': 'HEAD:app/pyproject.toml\n', 'uv.toml': 'HEAD:app/uv.toml\n' },
-      },
+      uvSettings: { before, after: settingsAt('HEAD') },
     };
-    assert.deepEqual(result.sent, isSent ? [request] : [], changed);
+    assert.deepEqual(result.sent, changed.startsWith('app/') ? [request] : [], changed);
   }
   console.log(`Checked the pkg-preflight request for ${cases.length} outcomes and the settings of uv.`);
 } finally {
@@ -88,6 +93,7 @@ try {
 async function runScript({
   event,
   responses,
+  added = '',
   changed = 'bun.lock',
   fetchFailures = 0,
   files = { 'bun.lock': '{}' },
@@ -113,6 +119,7 @@ async function runScript({
     encoding: 'utf8',
     env: {
       PATH: `${bin}:${process.env.PATH}`,
+      ADDED_FILE: added,
       CHANGED_FILE: changed,
       FETCH_FAILURES: String(fetchFailures),
       HTTP_STATUS: String(httpStatus),
@@ -120,8 +127,7 @@ async function runScript({
       RUNNER_TEMP: cwd,
     },
   });
-  const requestPath = path.join(cwd, 'pkg-preflight-requests/0.json');
-  const sent = await fs.readFile(requestPath, 'utf8').then(
+  const sent = await fs.readFile(path.join(cwd, 'sent.json'), 'utf8').then(
     (request) => JSON.parse(request).json.files,
     () => []
   );
