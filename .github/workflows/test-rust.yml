@@ -150,6 +150,39 @@ jobs:
             fi
           done < <(comm -13 <(echo "$base_packages") <(crates_io_packages < Cargo.lock))
           exit "$failed"
+      # Before the toolchain is set up, because cargo runs the build scripts and procedural macros of the crates.
+      - name: Inspect dependency lockfile changes
+        run: |
+          # This uploads changed lockfile contents to pkg-preflight, a WillBooster internal service. The Contents API
+          # is used, because raw.githubusercontent.com limits requests per IP address, which shared runners exceed.
+          inspect() {
+            curl --fail --show-error --silent --max-time 60 --retry 5 --retry-all-errors --retry-delay 2 \
+              -H "authorization: Bearer ${GITHUB_TOKEN}" \
+              -H "accept: application/vnd.github.raw+json" \
+              "https://api.github.com/repos/${WORKFLOW_REPOSITORY}/contents/.github/scripts/create-pkg-preflight-request.cjs?ref=${WORKFLOW_SHA}" \
+              --output "$RUNNER_TEMP/create-pkg-preflight-request.cjs" || return
+            # The checkout keeps no credentials, but the script fetches the base commit.
+            export GIT_CONFIG_COUNT=3 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+            export GIT_CONFIG_VALUE_0="authorization: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')"
+            # A stalled fetch must end, so that the job can go on with a warning.
+            export GIT_CONFIG_KEY_1=http.lowSpeedLimit GIT_CONFIG_VALUE_1=1 GIT_CONFIG_KEY_2=http.lowSpeedTime GIT_CONFIG_VALUE_2=60
+            # Without the token, the script compares the checkout, which cargo builds, and not the current files of the
+            # pull request, which can change while this job runs.
+            env -u GITHUB_TOKEN node "$RUNNER_TEMP/create-pkg-preflight-request.cjs"
+          }
+          # Files instead of pipes, because the script can exit before a pipe has taken its whole response.
+          output="$RUNNER_TEMP/pkg-preflight-output.log"
+          errors="$RUNNER_TEMP/pkg-preflight-errors.log"
+          if inspect > "$output" 2> "$errors"; then status=0; else status=1; fi
+          cat "$output"
+          cat "$errors" >&2
+          if grep -q '^pkg-preflight rejected dependency lockfile changes' "$errors"; then exit 1; fi
+          if [ "$status" -ne 0 ]; then echo '::warning::The changed crates were not inspected.'; fi
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
       - name: Set up rustup
         # Self-hosted runners may not have rustup; install it once into the persistent home directory.
         run: |
