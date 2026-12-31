@@ -42,6 +42,8 @@ The `test.yml` caller's permissions must NOT be narrowed just because `test.yml`
 
 `test.yml` skips the tests when `paths` and `paths_ignore` allow it for each commit since the last tree with a successful run. On a pull request, it also skips them when the patterns allow it for the files that differ between the merge base and the head, so merging the default branch does not bring the tests back. The latter needs a successful run that covers the merge base and fewer than 300 changed files, the compare API's limit. Manual runs ignore the patterns and always run the tests.
 
+Both also skip the tests of a run whose files are the same as those of an earlier successful one. In a pull request that changes a lockfile, neither that nor the rule for each commit skips them, since the lockfile inspection of an update that was reverted and opened again must run.
+
 When `test.yml` or `test-rust.yml` skips the tests, the job that runs them is skipped as a whole, which [satisfies a required check](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-jobs-with-conditions). When `pre` fails, the tests run.
 
 Source checkouts use the automatically provided `GITHUB_TOKEN` (no secret needs to be passed, and self-hosted runners need no SSH deploy key). Exception: `sync.yml` pushes to the caller-supplied `DEST_GIT_URL` secret, so an SSH-form value there still needs runner SSH credentials until it is migrated to an HTTPS token URL.

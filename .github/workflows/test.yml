@@ -67,7 +67,7 @@ jobs:
     # use only JavaScript actions, which run on the Node bundled with the runner.
     runs-on: ${{ toJSON(github.event.repository.private) == 'false' && 'ubuntu-latest' || fromJSON('["self-hosted", "small"]') }}
     outputs:
-      should_skip: ${{ steps.skip_check.outputs.should_skip == 'true' || steps.changed_paths.outputs.should_skip == 'true' }}
+      should_skip: ${{ steps.changed_paths.outputs.should_skip || steps.skip_check.outputs.should_skip }}
     steps:
       - if: ${{ !inputs.no_skip }}
         id: skip_check
@@ -78,11 +78,13 @@ jobs:
           paths_ignore: ${{ inputs.paths_ignore }}
           paths: ${{ inputs.paths }}
       # The step above applies the patterns to each commit, so it runs the tests for files that merging
-      # the default branch brought into a pull request.
-      - if: ${{ !inputs.no_skip && github.event_name == 'pull_request' && steps.skip_check.outputs.should_skip != 'true' }}
+      # the default branch brought into a pull request. It also skips an update opened again after its revert, whose tree
+      # succeeded before, although pkg-preflight must see that lockfile to fail the reverted version.
+      - if: ${{ !inputs.no_skip && github.event_name == 'pull_request' }}
         id: changed_paths
         uses: WillBooster/reusable-workflows/.github/actions/check-changed-paths@main
         with:
+          already_skipped: ${{ steps.skip_check.outputs.should_skip }}
           base: ${{ github.base_ref }}
           head: ${{ github.event.pull_request.head.sha }}
           paths_ignore: ${{ inputs.paths_ignore }}

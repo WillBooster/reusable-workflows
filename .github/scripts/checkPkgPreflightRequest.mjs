@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
@@ -63,6 +64,7 @@ try {
     assert.equal(result.stdout.includes('::warning::'), input.event === push, name);
   }
   const files = { 'app/uv.lock': 'version = 1' };
+  const repositorySha256 = createHash('sha256').update('owner/repository').digest('hex');
   for (const [changed, added] of [
     ['app/uv.lock'],
     ['app/pyproject.toml'],
@@ -86,7 +88,11 @@ try {
       after: changed === 'app/uv.lock' ? files[changed] : 'HEAD:app/uv.lock\n',
       uvSettings: { before, after: settingsAt('HEAD') },
     };
-    assert.deepEqual(result.sent, changed.startsWith('app/') ? { json: { files: [request] } } : undefined, changed);
+    assert.deepEqual(
+      result.sent,
+      changed.startsWith('app/') ? { json: { files: [request], repositorySha256 } } : undefined,
+      changed
+    );
   }
   console.log(`Checked the pkg-preflight request for ${cases.length} outcomes and the settings of uv.`);
 } finally {
@@ -127,6 +133,7 @@ async function runScript({
       FETCH_FAILURES: String(fetchFailures),
       HTTP_STATUS: String(httpStatus),
       GITHUB_EVENT_PATH: 'event.json',
+      GITHUB_REPOSITORY: 'Owner/Repository',
       RUNNER_TEMP: cwd,
     },
   });

@@ -28,12 +28,35 @@ const cases = [
   ['an API failure', docsOnly, undefined, 'false'],
 ];
 
+/** Whether an earlier success still skips the tests of these changes. */
+const lockfileCases = [
+  ...[
+    'bun.lock',
+    'app/gradle.lockfile',
+    'package-lock.json',
+    'src/packages.lock.json',
+    'app/pnpm-lock.yaml',
+    'go.sum',
+    'app/pom.xml',
+    'requirements.txt',
+    'app/requirements-dev.txt',
+    'constraints.txt',
+  ].map((filename) => [[{ filename: 'README.md' }, { filename }], 'false']),
+  [[{ filename: 'README.md' }, { filename: 'package.json' }, { filename: 'my-requirements.txt' }], 'true'],
+  [[{ filename: 'old.txt', previous_filename: 'app/bun.lock' }], 'false'],
+  [[{ filename: 'vendor/cc/Cargo.lock' }, { filename: 'app/node_modules/a/bun.lock' }], 'true'],
+  [[{ filename: 'crates/cc/Cargo.lock', previous_filename: 'vendor/cc/Cargo.lock' }], 'false'],
+  [Array.from({ length: 300 }, () => docs), 'false'],
+  [undefined, 'false'],
+];
+
 const commits = {
   docs: { files: [docs], parents: [{ sha: 'code' }] },
   code: { files: [code], parents: [{ sha: 'initial' }] },
 };
 let comparison;
 let successfulTrees;
+let requestedRuns = 0;
 const server = Bun.serve({
   port: 0,
   routes: {
@@ -44,8 +67,10 @@ const server = Bun.serve({
     '/repos/owner/repo/commits/:sha': ({ params: { sha } }) =>
       Response.json({ commit: { tree: { sha: `${sha}-tree` } }, ...commits[sha] }),
     '/repos/owner/repo/actions/runs/1': Response.json({ workflow_id: 2 }),
-    '/repos/owner/repo/actions/workflows/2/runs': () =>
-      Response.json({ workflow_runs: successfulTrees.map((tree_id) => ({ head_commit: { tree_id } })) }),
+    '/repos/owner/repo/actions/workflows/2/runs': () => {
+      requestedRuns++;
+      return Response.json({ workflow_runs: successfulTrees.map((tree_id) => ({ head_commit: { tree_id } })) });
+    },
   },
 });
 await fs.mkdir('.tmp', { recursive: true });
@@ -54,15 +79,28 @@ try {
   for (const [name, patterns, response, expected, trees = ['docs-tree']] of cases) {
     comparison = response;
     successfulTrees = trees;
-    const { code: exitCode, output } = await runAction(patterns);
-    assert.equal(exitCode, 0, name);
-    assert.equal(output, `should_skip=${expected}\n`, name);
+    assert.deepEqual(await decide(patterns), { should_skip: expected }, name);
   }
+  requestedRuns = 0;
+  for (const [files, expected] of lockfileCases) {
+    comparison = files && { files };
+    const decision = await decide({ already_skipped: 'true' });
+    assert.deepEqual(decision, { should_skip: expected }, JSON.stringify(files?.slice(0, 3)));
+  }
+  comparison = { files: [docs] };
+  assert.deepEqual(await decide({ ...docsOnly, already_skipped: 'true' }), { should_skip: 'true' });
+  assert.equal(requestedRuns, 0, 'A decided skip must not look for tested commits');
   assert.notEqual((await runAction({ paths_ignore: 'docs/**' })).code, 0, 'Malformed patterns must fail the job');
   console.log(`Checked the decision to skip tests for ${cases.length} pull request diffs.`);
 } finally {
   await server.stop(true);
   await fs.rm(root, { recursive: true, force: true });
+}
+
+async function decide(inputs) {
+  const { code: exitCode, output } = await runAction(inputs);
+  assert.equal(exitCode, 0, `The action failed for ${JSON.stringify(inputs)}`);
+  return output;
 }
 
 async function runAction(patterns) {
@@ -76,6 +114,7 @@ async function runAction(patterns) {
       GITHUB_REPOSITORY: 'owner/repo',
       GITHUB_RUN_ID: '1',
       GITHUB_STEP_SUMMARY: path.join(root, 'summary'),
+      INPUT_ALREADY_SKIPPED: patterns.already_skipped ?? 'false',
       INPUT_BASE: 'main',
       INPUT_HEAD: 'head',
       INPUT_PATHS: patterns.paths ?? '[]',
@@ -85,5 +124,6 @@ async function runAction(patterns) {
     stdio: 'ignore',
   });
   const code = await new Promise((resolve) => child.on('close', resolve));
-  return { code, output: await fs.readFile(outputPath, 'utf8') };
+  const lines = (await fs.readFile(outputPath, 'utf8')).trim().split('\n');
+  return { code, output: Object.fromEntries(lines.map((line) => line.split('='))) };
 }
