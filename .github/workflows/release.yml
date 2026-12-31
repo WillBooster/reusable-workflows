@@ -415,10 +415,11 @@ jobs:
             const releaseRules = [{ breaking: true, release: "major" }, { type: "feat", release: "minor" }, { release: "patch" }];
             // The default parser of the analyzer does not see the breaking change in a header such as "feat!: x".
             const parserOpts = {
-              breakingHeaderPattern: "^(\\w*)(?:\\((.*)\\))?!: (.*)$",
-              headerPattern: "^(\\w*)(?:\\((.*)\\))?!?: (.*)$",
+              breakingHeaderPattern: "^(\\w*)(?:\\(((?:(?!\\)!?: ).)*)\\))?!: (.*)$",
+              headerPattern: "^(\\w*)(?:\\(((?:(?!\\)!?: ).)*)\\))?!?: (.*)$",
+              ...options?.parserOpts,
             };
-            config.plugins = [[analyzer, { parserOpts, ...options, releaseRules }], ...config.plugins];
+            config.plugins = [[analyzer, { ...options, parserOpts, releaseRules }], ...config.plugins];
             fs.writeFileSync(path, JSON.stringify(config, undefined, 2));
           '
       - if: ${{ steps.stale-check.outputs.stale != 'true' }}
