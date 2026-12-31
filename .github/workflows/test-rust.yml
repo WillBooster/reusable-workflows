@@ -41,9 +41,7 @@ jobs:
     # actions, which run on the Node bundled with the runner.
     runs-on: ${{ toJSON(github.event.repository.private) == 'false' && 'ubuntu-latest' || fromJSON('["self-hosted", "small"]') }}
     outputs:
-      # An earlier success does not count for a pull request that changes a lockfile: an update opened again after its
-      # revert has the tree that succeeded before, and pkg-preflight must see it to fail the reverted version.
-      should_skip: ${{ steps.skip_check.outputs.should_skip == 'true' && steps.changed_paths.outputs.changes_lockfile != 'true' }}
+      should_skip: ${{ steps.changed_paths.outputs.should_skip || steps.skip_check.outputs.should_skip }}
     steps:
       - if: ${{ !inputs.no_skip }}
         id: skip_check
@@ -52,10 +50,13 @@ jobs:
           cancel_others: false
           skip_after_successful_duplicate: true
           paths_ignore: ${{ inputs.paths_ignore }}
+      # An update opened again after its revert has the tree that succeeded before, but pkg-preflight must see its
+      # lockfile to fail the reverted version.
       - if: ${{ !inputs.no_skip && github.event_name == 'pull_request' && steps.skip_check.outputs.should_skip == 'true' }}
         id: changed_paths
         uses: WillBooster/reusable-workflows/.github/actions/check-changed-paths@main
         with:
+          already_skipped: 'true'
           base: ${{ github.base_ref }}
           head: ${{ github.event.pull_request.head.sha }}
   test-rust:

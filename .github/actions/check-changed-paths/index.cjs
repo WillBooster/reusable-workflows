@@ -22,17 +22,17 @@ async function main() {
   const paths = parsePatterns('paths');
   const pathsIgnore = parsePatterns('paths_ignore');
   const comparison = await fetchComparison();
-  const changesLockfile = !comparison || needsTests(comparison.files, LOCKFILE_PATTERNS, []);
-  const isDecided = getInput('already_skipped') === 'true' && !changesLockfile;
+  const alreadySkipped = getInput('already_skipped') === 'true';
   const shouldSkip =
-    !isDecided && (paths.length > 0 || pathsIgnore.length > 0) && (await canSkip(comparison, paths, pathsIgnore));
-  if (changesLockfile && !shouldSkip) {
-    // The summary may already show that skip-duplicate-actions would skip the tests.
-    const reason = 'Do not skip the tests for an earlier success, because the pull request may change a lockfile.';
+    (alreadySkipped && comparison !== undefined && !needsTests(comparison.files, LOCKFILE_PATTERNS, [])) ||
+    ((paths.length > 0 || pathsIgnore.length > 0) && (await canSkip(comparison, paths, pathsIgnore)));
+  if (alreadySkipped && !shouldSkip) {
+    const reason = 'Run the tests despite an earlier success, because the pull request may change a lockfile.';
     console.log(reason);
+    // The summary already shows the opposite decision, which skip-duplicate-actions made before.
     fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n\n**${reason}**\n`);
   }
-  fs.appendFileSync(process.env.GITHUB_OUTPUT, `should_skip=${shouldSkip}\nchanges_lockfile=${changesLockfile}\n`);
+  fs.appendFileSync(process.env.GITHUB_OUTPUT, `should_skip=${shouldSkip}\n`);
 }
 
 function parsePatterns(name) {

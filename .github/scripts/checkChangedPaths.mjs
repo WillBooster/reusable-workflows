@@ -28,6 +28,7 @@ const cases = [
   ['an API failure', docsOnly, undefined, 'false'],
 ];
 
+/** Whether an earlier success still skips the tests of these changes. */
 const lockfileCases = [
   ...[
     'bun.lock',
@@ -40,13 +41,13 @@ const lockfileCases = [
     'requirements.txt',
     'app/requirements-dev.txt',
     'constraints.txt',
-  ].map((filename) => [[{ filename: 'README.md' }, { filename }], 'true']),
-  [[{ filename: 'README.md' }, { filename: 'package.json' }, { filename: 'my-requirements.txt' }], 'false'],
-  [[{ filename: 'old.txt', previous_filename: 'app/bun.lock' }], 'true'],
-  [[{ filename: 'vendor/cc/Cargo.lock' }, { filename: 'app/node_modules/a/bun.lock' }], 'false'],
-  [[{ filename: 'crates/cc/Cargo.lock', previous_filename: 'vendor/cc/Cargo.lock' }], 'true'],
-  [Array.from({ length: 300 }, () => docs), 'true'],
-  [undefined, 'true'],
+  ].map((filename) => [[{ filename: 'README.md' }, { filename }], 'false']),
+  [[{ filename: 'README.md' }, { filename: 'package.json' }, { filename: 'my-requirements.txt' }], 'true'],
+  [[{ filename: 'old.txt', previous_filename: 'app/bun.lock' }], 'false'],
+  [[{ filename: 'vendor/cc/Cargo.lock' }, { filename: 'app/node_modules/a/bun.lock' }], 'true'],
+  [[{ filename: 'crates/cc/Cargo.lock', previous_filename: 'vendor/cc/Cargo.lock' }], 'false'],
+  [Array.from({ length: 300 }, () => docs), 'false'],
+  [undefined, 'false'],
 ];
 
 const commits = {
@@ -82,16 +83,15 @@ try {
     assert.equal(exitCode, 0, name);
     assert.equal(output.should_skip, expected, name);
   }
+  requestedRuns = 0;
   for (const [files, expected] of lockfileCases) {
     comparison = files && { files };
-    const { output } = await runAction({});
-    assert.deepEqual(output, { should_skip: 'false', changes_lockfile: expected }, JSON.stringify(files?.slice(0, 3)));
+    const { code: exitCode, output } = await runAction({ already_skipped: 'true' });
+    assert.equal(exitCode, 0);
+    assert.deepEqual(output, { should_skip: expected }, JSON.stringify(files?.slice(0, 3)));
   }
   comparison = { files: [docs] };
-  requestedRuns = 0;
-  const decided = await runAction({ ...docsOnly, already_skipped: 'true' });
-  assert.equal(decided.code, 0);
-  assert.equal(decided.output.changes_lockfile, 'false');
+  assert.equal((await runAction({ ...docsOnly, already_skipped: 'true' })).output.should_skip, 'true');
   assert.equal(requestedRuns, 0, 'A decided skip must not look for tested commits');
   assert.notEqual((await runAction({ paths_ignore: 'docs/**' })).code, 0, 'Malformed patterns must fail the job');
   console.log(`Checked the decision to skip tests for ${cases.length} pull request diffs.`);

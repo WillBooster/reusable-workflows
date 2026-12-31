@@ -1,12 +1,12 @@
 name: Check changed paths
 description: >-
   Decide from the files that differ between the merge base and the head of a pull request whether its
-  tests can be skipped, and whether it changes a lockfile. Never skips when the complete list of those files is unavailable, or when no
-  successful run of the calling workflow covers the merge base. Requires a job token with
-  actions: read and contents: read.
+  tests can be skipped. Never skips when the complete list of those files is unavailable. For the path
+  patterns, also requires a successful run of the calling workflow that covers the merge base. Requires a
+  job token with actions: read and contents: read.
 inputs:
   already_skipped:
-    description: "'true' when an earlier step decided to skip, which only a lockfile change questions; saves API requests."
+    description: "'true' when an earlier step decided to skip, which holds unless a lockfile changes."
     default: 'false'
     required: false
   base:
@@ -30,8 +30,6 @@ inputs:
 outputs:
   should_skip:
     description: Whether the tests can be skipped ('true' or 'false').
-  changes_lockfile:
-    description: Whether a dependency lockfile changes ('true' or 'false'); 'true' also when that is unknown.
 runs:
   using: node24
   main: index.cjs
