@@ -34,20 +34,29 @@ const cases = [
   ['a fix of a version that the base does not have', { advisory: fix, base: '0.9.0' }, false],
   ['a new crate', { advisory: fix, base: undefined }, false],
   ['an unavailable advisory API', {}, false],
+  ['an admitted version', { admission: { json: { isAdmitted: true } } }, true],
+  ['a version that is not admitted', { admission: { json: { isAdmitted: false } } }, false],
+  ['an unexpected answer about the admission', { admission: { isAdmitted: true } }, false],
+  ['an empty answer about the admission', { admission: '' }, false],
 ];
 
 const curlStub = `#!/usr/bin/env bun
-const { ageDays = 1, advisory, head } = JSON.parse(process.env.FIXTURE);
+const { admission, ageDays = 1, advisory, head } = JSON.parse(process.env.FIXTURE);
 const args = process.argv.slice(2);
 if (args.some((arg) => arg.startsWith('https://index.crates.io/'))) {
   const pubtime = new Date(Date.now() - ageDays * 86_400_000 - 60_000).toISOString().replace(/\\.\\d+Z$/, 'Z');
   console.log(JSON.stringify({ name: 'foo', vers: head, pubtime }));
+} else if (args.includes('https://pkg-preflight.up.railway.app/rpc/isAdmitted')) {
+  const { json } = JSON.parse(args[args.indexOf('--data-binary') + 1]);
+  if (admission === undefined || !Bun.deepEquals(json, { ecosystem: 'cargo', name: 'foo', version: head })) process.exit(22);
+  await Bun.write(args[args.indexOf('--output') + 1], admission && JSON.stringify(admission));
 } else {
   const isAdvisoryRequest = ['ecosystem=rust', 'type=reviewed', 'https://api.github.com/advisories'].every((arg) => args.includes(arg));
   if (!advisory || !isAdvisoryRequest) process.exit(22);
   const { ecosystem, name, patched, withdrawnAt = null } = advisory;
   const vulnerabilities = [{ package: { ecosystem, name }, first_patched_version: patched }];
-  console.log(JSON.stringify(args.includes('affects=' + advisory.affects) ? [{ withdrawn_at: withdrawnAt, vulnerabilities }] : []));
+  const advisories = args.includes('affects=' + advisory.affects) ? [{ withdrawn_at: withdrawnAt, vulnerabilities }] : [];
+  console.log(JSON.stringify(advisories));
 }
 `;
 
@@ -58,7 +67,8 @@ try {
     const input = { base: '1.0.0', head: '1.0.1', ...fixture };
     const result = await runStep(input);
     assert.equal(result.status, allowed ? 0 : 1, `${name}: ${result.stdout}${result.stderr}`);
-    assert.equal(result.stdout.startsWith(`::error::foo ${input.head} was published 1 day`), !allowed, name);
+    assert.equal(result.stdout.includes(`::error::foo ${input.head} was published 1 day`), !allowed, name);
+    if (!allowed) assert.equal(result.stdout.includes('::warning::'), fixture.admission?.json === undefined, name);
   }
   console.log(`Checked the publish age of a crate for ${cases.length} cases.`);
 } finally {
@@ -89,6 +99,7 @@ async function runStep({ base, ...fixture }) {
       GITHUB_TOKEN: 'token',
       MIN_AGE_DAYS: String(step.env.MIN_AGE_DAYS),
       PATH: `${bin}:${process.env.PATH}`,
+      RUNNER_TEMP: bin,
     },
   });
 }

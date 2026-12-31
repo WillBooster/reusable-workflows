@@ -79,10 +79,9 @@ jobs:
       # Cargo's minimum-publish-age gate (Rust 1.100+, set in the repository's .cargo/config.toml) applies
       # only while resolving: versions already in Cargo.lock are exempt, so `--locked` builds accept a
       # lockfile written by an older toolchain, by hand, or with the gate bypassed, and the build below
-      # would run a crate published minutes ago on this runner. A version that
-      # a reviewed GitHub advisory names as the first one to fix a version in the base lockfile is allowed
-      # at once. Any other version waits 7 days, including a crate that such a fix needs and that no
-      # advisory names. The line-based parser is sound only for the format cargo writes, so the
+      # would run a crate published minutes ago on this runner. A version that a vulnerability fix needs is
+      # allowed at once: one that a reviewed GitHub advisory names as the first one to fix a version in the base
+      # lockfile, or one that pkg-preflight lists as admitted. Any other version waits 7 days. The line-based parser is sound only for the format cargo writes, so the
       # PR's lockfile must use exactly that format: cargo
       # also accepts other TOML spellings (e.g. `source="..."`, trailing comments) and other spellings of
       # the crates.io source (e.g. a trailing `/`) that the parser would skip. Only crates.io and git
@@ -109,8 +108,7 @@ jobs:
               $0 == "source = \"registry+https://github.com/rust-lang/crates.io-index\"" || $0 == "source = \"sparse+https://index.crates.io/\"" { print name, version }' |
               tr -d '"' | sort -u
           }
-          # Any failure to confirm the fix, such as an API error, leaves the version rejected. Advisories omit
-          # the build metadata of a version, and crates.io refuses a second version that differs only in it.
+          # Advisories omit the build metadata of a version, and crates.io refuses a second version that differs only in it.
           fixes_reviewed_advisory() {
             local name="$1" version="$2" old_version advisories
             while read -r old_version; do
@@ -123,6 +121,20 @@ jobs:
               fi
             done < <(awk -v name="$name" '$1 == name { print $2 }' <<< "$base_packages")
             return 1
+          }
+          # The response goes to a file, because curl can remove the incomplete response of a failed attempt only
+          # from a file.
+          is_admitted() {
+            local request answer="" response_file="$RUNNER_TEMP/admission.json"
+            request="$(jq --null-input --arg name "$1" --arg version "$2" '{json: {ecosystem: "cargo", $name, $version}}')"
+            if curl --max-time 10 --fail --show-error --silent --retry 5 --output "$response_file" \
+              -H 'content-type: application/json' --data-binary "$request" https://pkg-preflight.up.railway.app/rpc/isAdmitted; then
+              answer="$(jq '.json.isAdmitted' "$response_file")"
+            fi
+            if [[ "$answer" != true && "$answer" != false ]]; then
+              echo "::warning::Could not ask pkg-preflight whether $1 $2 is admitted. If this job rejects it although a vulnerability fix needs it, re-run the job when the service is available."
+            fi
+            [[ "$answer" == true ]]
           }
           base_packages="$(git show HEAD^1:./Cargo.lock 2> /dev/null | crates_io_packages)"
           failed=0
@@ -144,7 +156,7 @@ jobs:
             if [[ -z "$age_days" ]]; then
               echo "::error::$name $version is not in the crates.io index with a publish time."
               failed=1
-            elif (( age_days < MIN_AGE_DAYS )) && ! fixes_reviewed_advisory "$name" "$version"; then
+            elif (( age_days < MIN_AGE_DAYS )) && ! is_admitted "$name" "$version" && ! fixes_reviewed_advisory "$name" "$version"; then
               echo "::error::$name $version was published $age_days day(s) ago; crates.io versions must be at least $MIN_AGE_DAYS days old. Re-run this job once it is."
               failed=1
             fi
