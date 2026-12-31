@@ -79,10 +79,9 @@ jobs:
       # Cargo's minimum-publish-age gate (Rust 1.100+, set in the repository's .cargo/config.toml) applies
       # only while resolving: versions already in Cargo.lock are exempt, so `--locked` builds accept a
       # lockfile written by an older toolchain, by hand, or with the gate bypassed, and the build below
-      # would run a crate published minutes ago on this runner. A version that
-      # a reviewed GitHub advisory names as the first one to fix a version in the base lockfile is allowed
-      # at once. Any other version waits 7 days, including a crate that such a fix needs and that no
-      # advisory names. The line-based parser is sound only for the format cargo writes, so the
+      # would run a crate published minutes ago on this runner. A version that a vulnerability fix needs is
+      # allowed at once: one that pkg-preflight lists as admitted, or one that a reviewed GitHub advisory
+      # names as the first one to fix a version in the base lockfile. Any other version waits 7 days. The line-based parser is sound only for the format cargo writes, so the
       # PR's lockfile must use exactly that format: cargo
       # also accepts other TOML spellings (e.g. `source="..."`, trailing comments) and other spellings of
       # the crates.io source (e.g. a trailing `/`) that the parser would skip. Only crates.io and git
@@ -108,6 +107,13 @@ jobs:
               /^name = / { name = $3 } /^version = / { version = $3 }
               $0 == "source = \"registry+https://github.com/rust-lang/crates.io-index\"" || $0 == "source = \"sparse+https://index.crates.io/\"" { print name, version }' |
               tr -d '"' | sort -u
+          }
+          # Any failure to confirm the admission leaves the decision to the advisories.
+          is_admitted() {
+            jq --null-input --arg name "$1" --arg version "$2" '{json: {ecosystem: "cargo", $name, $version}}' |
+              curl --connect-timeout 10 --max-time 60 --fail --show-error --silent --retry 2 \
+                -H 'content-type: application/json' --data-binary @- https://pkg-preflight.up.railway.app/rpc/isAdmitted |
+              jq --exit-status '.json.isAdmitted == true' > /dev/null
           }
           # Any failure to confirm the fix, such as an API error, leaves the version rejected. Advisories omit
           # the build metadata of a version, and crates.io refuses a second version that differs only in it.
@@ -144,7 +150,7 @@ jobs:
             if [[ -z "$age_days" ]]; then
               echo "::error::$name $version is not in the crates.io index with a publish time."
               failed=1
-            elif (( age_days < MIN_AGE_DAYS )) && ! fixes_reviewed_advisory "$name" "$version"; then
+            elif (( age_days < MIN_AGE_DAYS )) && ! is_admitted "$name" "$version" && ! fixes_reviewed_advisory "$name" "$version"; then
               echo "::error::$name $version was published $age_days day(s) ago; crates.io versions must be at least $MIN_AGE_DAYS days old. Re-run this job once it is."
               failed=1
             fi

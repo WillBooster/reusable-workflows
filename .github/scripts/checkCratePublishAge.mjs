@@ -34,14 +34,22 @@ const cases = [
   ['a fix of a version that the base does not have', { advisory: fix, base: '0.9.0' }, false],
   ['a new crate', { advisory: fix, base: undefined }, false],
   ['an unavailable advisory API', {}, false],
+  ['an admitted version', { admission: { json: { isAdmitted: true } } }, true],
+  ['a version that is not admitted', { admission: { json: { isAdmitted: false } } }, false],
+  ['an unexpected answer about the admission', { admission: { isAdmitted: true } }, false],
+  ['a fix while the admissions are unavailable', { advisory: fix, admission: undefined }, true],
 ];
 
 const curlStub = `#!/usr/bin/env bun
-const { ageDays = 1, advisory, head } = JSON.parse(process.env.FIXTURE);
+const { admission, ageDays = 1, advisory, head } = JSON.parse(process.env.FIXTURE);
 const args = process.argv.slice(2);
 if (args.some((arg) => arg.startsWith('https://index.crates.io/'))) {
   const pubtime = new Date(Date.now() - ageDays * 86_400_000 - 60_000).toISOString().replace(/\\.\\d+Z$/, 'Z');
   console.log(JSON.stringify({ name: 'foo', vers: head, pubtime }));
+} else if (args.includes('https://pkg-preflight.up.railway.app/rpc/isAdmitted')) {
+  const { json } = await Bun.stdin.json();
+  if (!admission || !Bun.deepEquals(json, { ecosystem: 'cargo', name: 'foo', version: head })) process.exit(22);
+  console.log(JSON.stringify(admission));
 } else {
   const isAdvisoryRequest = ['ecosystem=rust', 'type=reviewed', 'https://api.github.com/advisories'].every((arg) => args.includes(arg));
   if (!advisory || !isAdvisoryRequest) process.exit(22);
