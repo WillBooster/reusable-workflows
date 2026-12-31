@@ -6,7 +6,7 @@ description: >-
   strict-mode resolution once mise installed fnox (--all includes env="exec"/env=false secrets;
   --no-daemon defeats a stale daemon cache). WB_ENV selects the profile to check and must be
   defined and name a profile declared in the repository, "development" included, whenever a
-  repository-scoped fnox config exists — wb and fnox fail on an undeclared profile.
+  repository-scoped fnox config exists — fnox fails on an undeclared profile.
 inputs:
   mode:
     description: '"error" fails the job on unresolvable secrets; "warning" only annotates the run.'
@@ -129,7 +129,7 @@ runs:
                 'this run did not validate the profile-specific secrets'
               ;;
             4)
-              report "WB_ENV \"$WB_ENV\" does not name a profile declared in the repository fnox configuration$2; declare [profiles.$WB_ENV] in fnox.toml, empty if it overrides nothing" \
+              report "WB_ENV \"$WB_ENV\" does not name a profile declared in the repository fnox configuration$2; declare it in fnox.toml (its table may be empty)" \
                 'this run did not validate the profile-specific secrets'
               ;;
             5)
