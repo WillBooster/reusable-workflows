@@ -70,7 +70,7 @@ try {
     // A slow admission service must not hold up a fix that an advisory names.
     if (allowed && fixture.advisory) assert.doesNotMatch(result.stderr, /isAdmitted/, name);
     assert.equal(result.stdout.includes(`::error::foo ${input.head} was published 1 day`), !allowed, name);
-    if (!allowed) assert.equal(result.stdout.includes('::warning::'), fixture.admission === undefined, name);
+    if (!allowed) assert.equal(result.stdout.includes('::warning::'), fixture.admission?.json === undefined, name);
   }
   console.log(`Checked the publish age of a crate for ${cases.length} cases.`);
 } finally {
