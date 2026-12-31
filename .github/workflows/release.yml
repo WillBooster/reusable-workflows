@@ -235,6 +235,29 @@ jobs:
         with:
           has-takumi-guard-token: ${{ env.HAS_TAKUMI_GUARD_TOKEN }}
           has-verdaccio-token: ${{ env.HAS_VERDACCIO_TOKEN }}
+      # npm cannot read the isolated layout, so these release scripts install again with the hoisted linker, inside the
+      # Release step and next to its credentials, unless bunfig.toml already asks for that linker. Their other callers
+      # still need that install. The two replacements must match those of the scripts, or they install again.
+      - if: ${{ steps.env-info.outputs.runner == 'bun' }}
+        name: Choose the hoisted linker for releases to npm
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const read = (path) => (fs.existsSync(path) ? JSON.parse(fs.readFileSync(path, "utf8")) : {});
+            const plugins = (read(".releaserc.json").plugins ?? []).map((plugin) => [plugin].flat()[0]);
+            const usesNpm = plugins.includes("@semantic-release/npm") || plugins.includes("@willbooster/wb");
+            const reinstalls = /\bwb release\b|\bprepareNpmCompatibleRelease\b/.test(read("package.json").scripts?.release);
+            if (!usesNpm || !reinstalls) process.exit();
+            const bunfig = fs.readFileSync("bunfig.toml", "utf8");
+            const hoisted = bunfig
+              .replace(/^(\s*linker\s*=\s*)["\x27]isolated["\x27]/mu, "$1\"hoisted\"")
+              .replace(/^\s*globalStore\s*=\s*true[^\n]*\n?/mu, "");
+            if (hoisted === bunfig) process.exit();
+            fs.writeFileSync("bunfig.toml", hoisted);
+            console.log("Installing with the hoisted linker.");
+          '
+          # Keeps the change out of the commits of the release.
+          git diff --quiet -- bunfig.toml || git update-index --skip-worktree -- bunfig.toml
       # With a registry token (Verdaccio and/or Takumi Guard), resolve and download with
       # lifecycle scripts disabled so repository- or dependency-defined preinstall/postinstall
       # can never read the step-scoped tokens (#449); the tokenless step below replays the
@@ -606,6 +629,13 @@ jobs:
           CONTENT_JSON: ${{ toJSON(format('[{0}]({1})のリリースに[失敗]({1}/actions/runs/{2})しました。', github.event.repository.name, github.event.repository.html_url, github.run_id)) }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
 
+      - if: ${{ always() && steps.env-info.outputs.runner == 'bun' }}
+        name: Restore bunfig.toml
+        run: |
+          if [[ "$(git ls-files -v -- bunfig.toml)" == S* ]]; then
+            git update-index --no-skip-worktree -- bunfig.toml
+            git checkout -- bunfig.toml
+          fi
       - if: ${{ always() }}
         name: Remove the settings for GITHUB_TOKEN from Git
         run: git config --local --remove-section "credential.$GITHUB_SERVER_URL" || true
