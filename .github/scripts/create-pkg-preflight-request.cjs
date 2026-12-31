@@ -20,6 +20,8 @@ const KnownLockfileNames = new Set([
   'pylock.toml',
   'requirements.txt',
 ]);
+// These can let uv build packages from source, also when the lockfile stays the same.
+const UvSettingFileNames = ['pyproject.toml', 'uv.toml'];
 
 const event = readGitHubEvent();
 const base = event?.pull_request?.base?.sha ?? event?.before ?? process.env.GITHUB_BASE_REF;
@@ -32,9 +34,11 @@ if (baseFetchError) {
   process.exit(0);
 }
 
-const changedFiles = listChangedFiles(event).filter(
+const allChangedFiles = listChangedFiles(event);
+const changedLockfiles = allChangedFiles.filter(
   (file) => isLockfilePath(file.path) || (file.beforePath !== undefined && isLockfilePath(file.beforePath))
 );
+const changedFiles = [...changedLockfiles, ...listUnchangedUvLockfiles(allChangedFiles, changedLockfiles)];
 if (changedFiles.length === 0) {
   console.log('No supported lockfile changes found.');
   process.exit(0);
@@ -47,10 +51,11 @@ for (let index = 0; index < changedFiles.length; index += MaxFilesPerRequest) {
   const files = changedFiles.slice(index, index + MaxFilesPerRequest).map((file) => ({
     path: file.path,
     // Keep these undefined for new/deleted files because the API schema accepts an optional string, not null.
-    before: readBaseFile(file.beforePath ?? file.path),
+    before: readFileAt('FETCH_HEAD', file.beforePath ?? file.path),
     // Deleted lockfiles have no `after` content; pkg-preflight uses their `before` packages as the
     // baseline for replacement lockfiles (e.g. a yarn-to-bun migration).
-    after: file.deleted ? undefined : fs.readFileSync(file.path, 'utf8'),
+    after: file.deleted ? undefined : (file.after ?? fs.readFileSync(file.path, 'utf8')),
+    uvSettings: readUvSettings(file),
   }));
   fs.writeFileSync(path.join(requestDir, `${index / MaxFilesPerRequest}.json`), JSON.stringify({ json: { files } }));
 }
@@ -217,6 +222,32 @@ function listGitChangedFiles() {
   return changedFiles;
 }
 
+function listUnchangedUvLockfiles(changedFiles, changedLockfiles) {
+  const settingPaths = changedFiles
+    .flatMap((file) => [file.path, file.beforePath])
+    .filter((filePath) => filePath && UvSettingFileNames.includes(path.basename(filePath)));
+  const lockfilePaths = new Set(settingPaths.map((filePath) => path.join(path.dirname(filePath), 'uv.lock')));
+  return [...lockfilePaths]
+    .filter(
+      (lockfilePath) => isLockfilePath(lockfilePath) && !changedLockfiles.some((file) => file.path === lockfilePath)
+    )
+    .map((lockfilePath) => ({ path: lockfilePath, after: readFileAt('HEAD', lockfilePath) }))
+    .filter((file) => file.after !== undefined);
+}
+
+function readUvSettings({ path: filePath, beforePath = filePath }) {
+  if (path.basename(filePath) !== 'uv.lock') return undefined;
+  // From Git on both sides, because a link in the checkout could point to a file outside the repository.
+  const readAll = (revision, lockfilePath) =>
+    Object.fromEntries(
+      UvSettingFileNames.map((fileName) => [
+        fileName,
+        readFileAt(revision, path.join(path.dirname(lockfilePath), fileName)),
+      ])
+    );
+  return { before: readAll('FETCH_HEAD', beforePath), after: readAll('HEAD', filePath) };
+}
+
 function isLockfilePath(filePath) {
   const normalizedPath = filePath.replaceAll('\\', '/');
   const pathParts = normalizedPath.split('/');
@@ -279,10 +310,16 @@ function postRequest(requestPath) {
   return { response: fs.readFileSync(responsePath, 'utf8') };
 }
 
-function readBaseFile(filePath) {
+function readFileAt(revision, filePath) {
   try {
-    return execFileSync('git', ['show', `FETCH_HEAD:${filePath}`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-  } catch {
+    return execFileSync('git', ['show', `${revision}:${filePath}`], {
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } catch (error) {
+    // A file that the revision does not have is normal.
+    if (!/ (?:does not exist|exists on disk, but not) in /u.test(error.stderr)) console.error(error.message);
     return undefined;
   }
 }

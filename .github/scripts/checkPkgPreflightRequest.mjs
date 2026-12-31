@@ -37,10 +37,15 @@ const cases = [
 const stubs = {
   git: `case "$1" in
   fetch) count="$(cat fetches 2> /dev/null || echo 0)"; echo "$((count + 1))" > fetches; [[ "$count" -ge "$FETCH_FAILURES" ]] ;;
-  diff) printf 'M\\0bun.lock\\0' ;;
-  show) echo '{}' ;;
+  diff) printf 'M\\0%s\\0' "$CHANGED_FILE" ;;
+  show) case "$2" in
+      "FETCH_HEAD:$ADDED_FILE") echo "fatal: path '$ADDED_FILE' exists on disk, but not in 'FETCH_HEAD'" >&2; exit 128 ;;
+      *:lib/uv.lock) echo "fatal: path 'lib/uv.lock' does not exist in 'HEAD'" >&2; exit 128 ;;
+    esac
+    echo "$2" ;;
 esac`,
-  curl: `while [[ $# -gt 0 && "$1" != --output ]]; do shift; done
+  curl: `for argument in "$@"; do [[ "$argument" != @* ]] || cp "\${argument#@}" sent.json; done
+while [[ $# -gt 0 && "$1" != --output ]]; do shift; done
 [[ -s responses && $# -gt 1 ]] || { [[ "$*" == *"--write-out %{http_code}"* ]] && printf "$HTTP_STATUS"; exit 22; }
 head -n 1 responses > "$2"
 if [[ "$(wc -l < responses)" -gt 1 ]]; then sed 1d responses > rest; mv rest responses; fi`,
@@ -57,12 +62,46 @@ try {
     else assert.equal(result.stderr, '', name);
     assert.equal(result.stdout.includes('::warning::'), input.event === push, name);
   }
-  console.log(`Checked the pkg-preflight request for ${cases.length} outcomes.`);
+  const files = { 'app/uv.lock': 'version = 1' };
+  for (const [changed, added] of [
+    ['app/uv.lock'],
+    ['app/pyproject.toml'],
+    ['app/uv.toml'],
+    ['app/uv.toml', 'app/uv.toml'],
+    ['lib/pyproject.toml'],
+  ]) {
+    const result = await runScript({ event: pullRequest, responses: ['none'], added, changed, files });
+    assert.equal(result.status, 0, `${changed}: ${result.stderr}`);
+    // A setting file that the base does not have must not look like an error.
+    assert.equal(result.stderr, '', changed);
+    const settingsAt = (revision) => ({
+      'pyproject.toml': `${revision}:app/pyproject.toml\n`,
+      'uv.toml': `${revision}:app/uv.toml\n`,
+    });
+    const before = settingsAt('FETCH_HEAD');
+    if (added) delete before['uv.toml'];
+    const request = {
+      path: 'app/uv.lock',
+      before: 'FETCH_HEAD:app/uv.lock\n',
+      after: changed === 'app/uv.lock' ? files[changed] : 'HEAD:app/uv.lock\n',
+      uvSettings: { before, after: settingsAt('HEAD') },
+    };
+    assert.deepEqual(result.sent, changed.startsWith('app/') ? { json: { files: [request] } } : undefined, changed);
+  }
+  console.log(`Checked the pkg-preflight request for ${cases.length} outcomes and the settings of uv.`);
 } finally {
   await fs.rm(root, { recursive: true, force: true });
 }
 
-async function runScript({ event, responses, fetchFailures = 0, httpStatus = 503 }) {
+async function runScript({
+  event,
+  responses,
+  added = '',
+  changed = 'bun.lock',
+  fetchFailures = 0,
+  files = { 'bun.lock': '{}' },
+  httpStatus = 503,
+}) {
   const cwd = await fs.mkdtemp(path.join(root, 'case-'));
   const bin = path.join(cwd, 'bin');
   await fs.mkdir(bin);
@@ -70,22 +109,32 @@ async function runScript({ event, responses, fetchFailures = 0, httpStatus = 503
     await fs.writeFile(path.join(bin, name), `#!/usr/bin/env bash\n${body}\n`, { mode: 0o755 });
   }
   await fs.writeFile(path.join(cwd, 'event.json'), JSON.stringify(event));
-  await fs.writeFile(path.join(cwd, 'bun.lock'), '{}');
+  for (const [name, content] of Object.entries(files)) {
+    await fs.mkdir(path.dirname(path.join(cwd, name)), { recursive: true });
+    await fs.writeFile(path.join(cwd, name), content);
+  }
   await fs.writeFile(
     path.join(cwd, 'responses'),
     responses.map((kind) => `${JSON.stringify(toResponse(kind))}\n`).join('')
   );
-  return spawnSync('node', [path.resolve('.github/scripts/create-pkg-preflight-request.cjs')], {
+  const result = spawnSync('node', [path.resolve('.github/scripts/create-pkg-preflight-request.cjs')], {
     cwd,
     encoding: 'utf8',
     env: {
       PATH: `${bin}:${process.env.PATH}`,
+      ADDED_FILE: added,
+      CHANGED_FILE: changed,
       FETCH_FAILURES: String(fetchFailures),
       HTTP_STATUS: String(httpStatus),
       GITHUB_EVENT_PATH: 'event.json',
       RUNNER_TEMP: cwd,
     },
   });
+  const sent = await fs.readFile(path.join(cwd, 'sent.json'), 'utf8').then(
+    (request) => JSON.parse(request),
+    () => undefined
+  );
+  return { ...result, sent };
 }
 
 function toResponse(kind) {
