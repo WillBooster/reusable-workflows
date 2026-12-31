@@ -14,7 +14,7 @@ const cases = [
   ['an old version', { ageDays: 8 }, true],
   ['an old version in the first lockfile', { ageDays: 8, base: null }, true],
   ['a young version without an advisory', { advisory: { ...fix, affects: 'bar@1.0.0' } }, false],
-  ['a young version that fixes the base version', { advisory: fix }, true],
+  ['a young version that fixes the base version', { advisory: fix, admission: { json: { isAdmitted: false } } }, true],
   ['a young version after the first fixed one', { advisory: fix, head: '1.0.2' }, false],
   [
     'a fix whose version has build metadata',
@@ -37,7 +37,7 @@ const cases = [
   ['an admitted version', { admission: { json: { isAdmitted: true } } }, true],
   ['a version that is not admitted', { admission: { json: { isAdmitted: false } } }, false],
   ['an unexpected answer about the admission', { admission: { isAdmitted: true } }, false],
-  ['a fix while the admissions are unavailable', { advisory: fix, admission: undefined }, true],
+  ['a fix while the admissions are unavailable', { advisory: fix }, true],
 ];
 
 const curlStub = `#!/usr/bin/env bun
