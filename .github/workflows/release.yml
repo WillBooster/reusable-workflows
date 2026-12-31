@@ -397,23 +397,22 @@ jobs:
       # commits (e.g. `chore(deps):` security updates) that a push to the default branch must not release.
       - if: ${{ steps.stale-check.outputs.stale != 'true' && (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/release') }}
         name: Make every unreleased commit release at least a patch
-        # The analyzer applies the highest matching rule and skips its default rules once one matches, so the
-        # catch-all needs `feat` beside it.
+        # semantic-release takes the highest release type of all analyzers, so a second one leaves the caller's rules
+        # as they are. Its default rules are skipped once a rule matches, so the catch-all needs `feat` beside it.
         run: |
           node --input-type=commonjs -e '
             const fs = require("node:fs");
             const path = ".releaserc.json";
             const config = JSON.parse(fs.readFileSync(path, "utf8"));
-            const index = (config.plugins ?? []).findIndex((plugin) => [plugin].flat()[0] === "@semantic-release/commit-analyzer");
-            if (index === -1) throw new Error(`${path} has no @semantic-release/commit-analyzer plugin`);
-            const [name, options = {}] = [config.plugins[index]].flat();
+            const analyzer = (config.plugins ?? []).map((plugin) => [plugin].flat()).find(([name]) => name === "@semantic-release/commit-analyzer");
+            if (!analyzer) throw new Error(`${path} has no @semantic-release/commit-analyzer plugin`);
+            const [name, options] = analyzer;
             const releaseRules = [
               { breaking: true, release: "major" },
-              ...(options.releaseRules ?? []),
               { type: "feat", release: "minor" },
               { release: "patch" },
             ];
-            config.plugins[index] = [name, { ...options, releaseRules }];
+            config.plugins.push([name, { ...options, releaseRules }]);
             fs.writeFileSync(path, JSON.stringify(config, undefined, 2));
           '
       - if: ${{ steps.stale-check.outputs.stale != 'true' }}
