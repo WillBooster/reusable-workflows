@@ -8,6 +8,8 @@ const PinnedAction = /([\w.-]+\/[\w.-]+)(?:\/[\w./-]+)?(@[0-9a-f]{40})/gu;
 const EmptyTree = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 const ServerUrl = process.env.GITHUB_SERVER_URL;
 const GitTimeoutMilliseconds = 120_000;
+// The step ends after 10 minutes. Stopping earlier leaves time to report every commit that was not checked.
+const Deadline = Date.now() + 8 * 60_000;
 
 try {
   for (const pinnedCommit of listPinnedCommitsOfChangedFiles()) {
@@ -101,7 +103,7 @@ function git(args, { env, expectedFailure } = {}) {
     // Otherwise Git would ask for a password when a repository does not exist.
     env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...env },
     maxBuffer: 100 * 1024 * 1024,
-    timeout: GitTimeoutMilliseconds,
+    timeout: Math.max(1, Math.min(GitTimeoutMilliseconds, Deadline - Date.now())),
   });
   if (status === 0) return stdout;
   if (!error && expectedFailure?.test(stderr)) return '';
