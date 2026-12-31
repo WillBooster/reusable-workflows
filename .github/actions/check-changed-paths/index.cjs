@@ -13,6 +13,7 @@ const LOCKFILE_PATTERNS = [
   '**/*{.lock,.lockfile,-lock.json,.lock.json}',
   '**/{go.sum,npm-shrinkwrap.json,pnpm-lock.yaml,pom.xml,pylock.toml}',
   '**/{constraints,requirements}{,[-_.]*}.txt',
+  '!**/{.git,node_modules,vendor}/**',
 ];
 
 main();
@@ -21,8 +22,10 @@ async function main() {
   const paths = parsePatterns('paths');
   const pathsIgnore = parsePatterns('paths_ignore');
   const comparison = await fetchComparison();
-  const shouldSkip = (paths.length > 0 || pathsIgnore.length > 0) && (await canSkip(comparison, paths, pathsIgnore));
   const changesLockfile = !comparison || needsTests(comparison.files, LOCKFILE_PATTERNS, []);
+  const isDecided = getInput('already_skipped') === 'true' && !changesLockfile;
+  const shouldSkip =
+    !isDecided && (paths.length > 0 || pathsIgnore.length > 0) && (await canSkip(comparison, paths, pathsIgnore));
   if (changesLockfile && !shouldSkip) {
     // The summary may already show that skip-duplicate-actions would skip the tests.
     const reason = 'Do not skip the tests for an earlier success, because the pull request may change a lockfile.';

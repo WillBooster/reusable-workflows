@@ -85,6 +85,7 @@ jobs:
         id: changed_paths
         uses: WillBooster/reusable-workflows/.github/actions/check-changed-paths@main
         with:
+          already_skipped: ${{ steps.skip_check.outputs.should_skip }}
           base: ${{ github.base_ref }}
           head: ${{ github.event.pull_request.head.sha }}
           paths_ignore: ${{ inputs.paths_ignore }}

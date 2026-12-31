@@ -43,6 +43,8 @@ const lockfileCases = [
   ].map((filename) => [[{ filename: 'README.md' }, { filename }], 'true']),
   [[{ filename: 'README.md' }, { filename: 'package.json' }, { filename: 'my-requirements.txt' }], 'false'],
   [[{ filename: 'old.txt', previous_filename: 'app/bun.lock' }], 'true'],
+  [[{ filename: 'vendor/cc/Cargo.lock' }, { filename: 'app/node_modules/a/bun.lock' }], 'false'],
+  [[{ filename: 'crates/cc/Cargo.lock', previous_filename: 'vendor/cc/Cargo.lock' }], 'true'],
   [undefined, 'true'],
 ];
 
@@ -52,6 +54,7 @@ const commits = {
 };
 let comparison;
 let successfulTrees;
+let requestedRuns = 0;
 const server = Bun.serve({
   port: 0,
   routes: {
@@ -62,8 +65,10 @@ const server = Bun.serve({
     '/repos/owner/repo/commits/:sha': ({ params: { sha } }) =>
       Response.json({ commit: { tree: { sha: `${sha}-tree` } }, ...commits[sha] }),
     '/repos/owner/repo/actions/runs/1': Response.json({ workflow_id: 2 }),
-    '/repos/owner/repo/actions/workflows/2/runs': () =>
-      Response.json({ workflow_runs: successfulTrees.map((tree_id) => ({ head_commit: { tree_id } })) }),
+    '/repos/owner/repo/actions/workflows/2/runs': () => {
+      requestedRuns++;
+      return Response.json({ workflow_runs: successfulTrees.map((tree_id) => ({ head_commit: { tree_id } })) });
+    },
   },
 });
 await fs.mkdir('.tmp', { recursive: true });
@@ -81,6 +86,10 @@ try {
     const { output } = await runAction({});
     assert.deepEqual(output, { should_skip: 'false', changes_lockfile: expected }, JSON.stringify(files));
   }
+  comparison = { files: [docs] };
+  requestedRuns = 0;
+  await runAction({ ...docsOnly, already_skipped: 'true' });
+  assert.equal(requestedRuns, 0, 'A decided skip must not look for tested commits');
   assert.notEqual((await runAction({ paths_ignore: 'docs/**' })).code, 0, 'Malformed patterns must fail the job');
   console.log(`Checked the decision to skip tests for ${cases.length} pull request diffs.`);
 } finally {
@@ -99,6 +108,7 @@ async function runAction(patterns) {
       GITHUB_REPOSITORY: 'owner/repo',
       GITHUB_RUN_ID: '1',
       GITHUB_STEP_SUMMARY: path.join(root, 'summary'),
+      INPUT_ALREADY_SKIPPED: patterns.already_skipped ?? 'false',
       INPUT_BASE: 'main',
       INPUT_HEAD: 'head',
       INPUT_PATHS: patterns.paths ?? '[]',

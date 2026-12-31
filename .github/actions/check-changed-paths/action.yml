@@ -5,6 +5,10 @@ description: >-
   successful run of the calling workflow covers the merge base. Requires a job token with
   actions: read and contents: read.
 inputs:
+  already_skipped:
+    description: "'true' when an earlier step decided to skip, which only a lockfile change questions; saves API requests."
+    default: 'false'
+    required: false
   base:
     description: Base branch of the pull request.
     required: true
