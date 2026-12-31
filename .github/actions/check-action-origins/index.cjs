@@ -38,10 +38,15 @@ function listNewActions() {
     git([...inRepository, ...fetch, ...fetchedCommits], { env: jobTokenEnv() });
     const diff = ['diff', '--text', '--no-color', '--no-ext-diff', '--no-renames', '--unified=0'];
     const changes = git([...inRepository, ...diff, base, head, '--', ...ActionFiles], { env: jobTokenEnv() });
-    // An added comment costs only a needless check.
-    const addedLines = changes.split('\n').filter((line) => line.startsWith('+'));
-    return new Set(addedLines.flatMap((line) => line.match(PinnedAction) ?? []));
+    // An added comment costs only a needless check, but a removed one must not hide that its action is used now.
+    const usedBefore = listActions(changes, /^-(?!\s*#)/u);
+    return listActions(changes, /^\+/u).difference(usedBefore);
   });
+}
+
+function listActions(changes, linePattern) {
+  const lines = changes.split('\n').filter((line) => linePattern.test(line));
+  return new Set(lines.flatMap((line) => line.match(PinnedAction) ?? []));
 }
 
 function commitsToCompare() {
