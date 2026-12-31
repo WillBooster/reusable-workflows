@@ -241,6 +241,8 @@ jobs:
       # skipped scripts.
       - name: Install dependencies
         run: |
+          : # With id-token: write, every step could request a token that publishes the package.
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           if [[ "${{ steps.env-info.outputs.runner }}" == "bun" ]]; then
             : # --frozen-lockfile: a plain `bun install` silently repairs a bun.lock that is stale
             : # against package.json, so the job would run dependency resolutions that were never
@@ -290,6 +292,8 @@ jobs:
       - if: ${{ env.HAS_REGISTRY_TOKEN == 'true' }}
         name: Run dependency lifecycle scripts without registry credentials
         run: |
+          : # With id-token: write, every step could request a token that publishes the package.
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           if [[ "${{ steps.env-info.outputs.runner }}" == "bun" ]]; then
             : # A repeated `bun install` is a no-op that does not replay skipped scripts, so
             : # force a full cache-hit re-link.
