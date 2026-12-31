@@ -393,6 +393,30 @@ jobs:
         env:
           FILE_CONTENT_1: ${{ secrets.FILE_CONTENT_1 }}
           FILE_PATH_1: ${{ inputs.file_path_1 }}
+      # A push to `release` and a manual run each ask for a release of everything unreleased, which may be only
+      # commits (e.g. `chore(deps):` security updates) that a push to the default branch must not release. A run that a
+      # release itself dispatches to continue after a pending one is no such request.
+      - if: ${{ steps.stale-check.outputs.stale != 'true' && (github.ref == 'refs/heads/release' || (github.event_name == 'workflow_dispatch' && github.actor != 'github-actions[bot]')) }}
+        name: Make every unreleased commit release at least a patch
+        # semantic-release takes the highest release type of all analyzers, so the added one never lowers what the
+        # caller's rules decide. It comes first, with rules for every release type, because a package's own release
+        # configuration may take over only the first analyzer.
+        run: |
+          node --input-type=commonjs -e '
+            const fs = require("node:fs");
+            const path = ".releaserc.json";
+            const config = fs.existsSync(path) ? JSON.parse(fs.readFileSync(path, "utf8")) : {};
+            const analyzer = "@semantic-release/commit-analyzer";
+            const options = config.plugins?.map((plugin) => [plugin].flat()).find(([name]) => name === analyzer)?.[1];
+            // Without either, the analyzer does not see the breaking change in a header such as "feat!: x".
+            if (options?.preset !== "conventionalcommits" && !options?.parserOpts?.breakingHeaderPattern) {
+              console.log(`::warning::No analyzer options in ${path} say how to parse breaking headers, so this release follows only the rules of the repository.`);
+              process.exit();
+            }
+            const releaseRules = [{ breaking: true, release: "major" }, { type: "feat", release: "minor" }, { release: "patch" }];
+            config.plugins = [[analyzer, { ...options, releaseRules }], ...config.plugins];
+            fs.writeFileSync(path, JSON.stringify(config, undefined, 2));
+          '
       - if: ${{ steps.stale-check.outputs.stale != 'true' }}
         name: Release
         id: release
