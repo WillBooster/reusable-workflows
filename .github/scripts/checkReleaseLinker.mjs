@@ -46,7 +46,7 @@ await checkLinker({
   release: 'wb release',
   plugins: undefined,
   bunfig: isolated,
-  expected: isolated,
+  expected: hoisted,
 });
 await checkLinker({
   release: 'semantic-release',
