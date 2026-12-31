@@ -162,8 +162,10 @@ jobs:
               "https://api.github.com/repos/${WORKFLOW_REPOSITORY}/contents/.github/scripts/create-pkg-preflight-request.cjs?ref=${WORKFLOW_SHA}" \
               --output "$RUNNER_TEMP/create-pkg-preflight-request.cjs" || return
             # The checkout keeps no credentials, but the script fetches the base commit.
-            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+            export GIT_CONFIG_COUNT=3 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
             export GIT_CONFIG_VALUE_0="authorization: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')"
+            # A stalled fetch must end, so that the job can go on with a warning.
+            export GIT_CONFIG_KEY_1=http.lowSpeedLimit GIT_CONFIG_VALUE_1=1 GIT_CONFIG_KEY_2=http.lowSpeedTime GIT_CONFIG_VALUE_2=60
             # Without the token, the script compares the checkout, which cargo builds, and not the current files of the
             # pull request, which can change while this job runs.
             env -u GITHUB_TOKEN node "$RUNNER_TEMP/create-pkg-preflight-request.cjs"
