@@ -26,9 +26,10 @@ jobs:
       - name: Check the origins of changed actions
         run: |
           git init --quiet .
-          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-          git fetch --quiet --depth 1 origin "$GITHUB_SHA"
-          git checkout --quiet FETCH_HEAD
+          git fetch --quiet --depth 1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA" && git checkout --quiet FETCH_HEAD || {
+            echo '::warning::The origins of changed GitHub Actions were not checked: the change could not be fetched.'
+            exit 0
+          }
           node .github/actions/check-action-origins/index.cjs
   actionlint:
     needs: action-origins

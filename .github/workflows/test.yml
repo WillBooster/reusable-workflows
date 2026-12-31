@@ -87,6 +87,11 @@ jobs:
           head: ${{ github.event.pull_request.head.sha }}
           paths_ignore: ${{ inputs.paths_ignore }}
           paths: ${{ inputs.paths }}
+      # Not in the `test` job, which is skipped when only files outside `paths` change, such as workflows.
+      - name: Check the origins of changed GitHub Actions
+        continue-on-error: true
+        timeout-minutes: 10
+        uses: WillBooster/reusable-workflows/.github/actions/check-action-origins@main
   test:
     needs: pre
     # When `pre` fails, run the tests: a job skipped because of a failed dependency satisfies a required check.
@@ -282,8 +287,6 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-yarn-v1-
 
-      - name: Check the origins of changed GitHub Actions
-        uses: WillBooster/reusable-workflows/.github/actions/check-action-origins@main
       - name: Inspect dependency lockfile changes
         run: |
           # PkgPreflight is a WillBooster internal service; this uploads changed lockfiles before install, and

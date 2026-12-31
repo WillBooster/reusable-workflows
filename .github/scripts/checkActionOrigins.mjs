@@ -5,7 +5,13 @@ import path from 'node:path';
 
 await fs.mkdir('.tmp', { recursive: true });
 const root = await fs.mkdtemp(path.resolve('.tmp/action-origins-'));
+const gitConfig = path.join(root, 'gitconfig');
+const gitTrace = path.join(root, 'trace');
 try {
+  await fs.writeFile(
+    gitConfig,
+    `[url "file://${path.join(root, 'github')}/"]\n  insteadOf = https://github.com/\n[uploadpack]\n  allowFilter = true\n  allowAnySHA1InWant = true\n`
+  );
   const action = path.join(root, 'github/owner/action');
   await fs.mkdir(action, { recursive: true });
   git(action, 'init', '--quiet', '--initial-branch=main');
@@ -26,43 +32,57 @@ try {
     ['a release on another branch', use('owner/action', released), confirmed('owner/action', released)],
     ['an action in a directory', use('owner/action/sub', released), confirmed('owner/action/sub', released)],
     ['an unchanged action', `# comment\n${use('owner/action', old)}`, ''],
+    [
+      'an action that was a comment',
+      use('owner/action', released),
+      confirmed('owner/action', released),
+      { baseContent: use('owner/action', released).replace('- uses', '# - uses') },
+    ],
+    ['no base', use('owner/action', old), confirmed('owner/action', old), { base: '0'.repeat(40) }],
     ['no action', 'jobs: {}\n', ''],
     ['a commit that only a tag has', use('owner/action', tagged), foreign(tagged)],
     ['a commit of a fork', use('owner/action', forked), foreign(forked)],
     ['a missing repository', use('owner/gone', old), /^::warning::Origin not checked: owner\/gone@/u],
-    ['a missing base', use('owner/action', released), /^::warning::The origins .* were not checked: /u, 'f'.repeat(40)],
+    [
+      'a missing base',
+      use('owner/action', released),
+      /^::warning::The origins .* were not checked: /u,
+      { base: 'f'.repeat(40) },
+    ],
   ];
-  for (const [name, content, expected, base] of cases) {
-    const output = await check(content, use('owner/action', old), base);
+  for (const [name, content, expected, options] of cases) {
+    const output = await check(content, { baseContent: use('owner/action', old), ...options });
     if (typeof expected === 'string') assert.equal(output, expected, name);
     else assert.match(output, expected, name);
   }
+  assert.match(await fs.readFile(gitTrace, 'utf8'), /> filter tree:0/u);
 } finally {
   await fs.rm(root, { force: true, recursive: true });
 }
 
-async function check(content, baseContent, missingBase) {
-  const directory = await fs.mkdtemp(path.join(root, 'repository-'));
+async function check(content, options) {
+  const directory = await fs.mkdtemp(path.join(root, 'github/owner/repository-'));
   const workflow = path.join(directory, '.github/workflows/test.yml');
   await fs.mkdir(path.dirname(workflow), { recursive: true });
   git(directory, 'init', '--quiet');
-  git(directory, 'remote', 'add', 'origin', directory);
-  await fs.writeFile(workflow, baseContent);
+  await fs.writeFile(workflow, options.baseContent);
   const base = commit(directory);
   await fs.writeFile(workflow, content);
-  commit(directory);
+  const head = commit(directory);
 
   const eventPath = path.join(directory, 'event.json');
-  await fs.writeFile(eventPath, JSON.stringify({ pull_request: { base: { sha: missingBase ?? base } } }));
+  await fs.writeFile(eventPath, JSON.stringify({ pull_request: { base: { sha: options.base ?? base } } }));
   const result = spawnSync('node', [path.resolve('.github/actions/check-action-origins/index.cjs')], {
-    cwd: directory,
+    cwd: root,
     encoding: 'utf8',
     env: {
       ...process.env,
-      GIT_CONFIG_COUNT: '1',
-      GIT_CONFIG_KEY_0: `url.file://${path.join(root, 'github')}/.insteadOf`,
-      GIT_CONFIG_VALUE_0: 'https://github.com/',
+      GIT_CONFIG_GLOBAL: gitConfig,
+      GIT_TRACE_PACKET: gitTrace,
       GITHUB_EVENT_PATH: eventPath,
+      GITHUB_REPOSITORY: `owner/${path.basename(directory)}`,
+      GITHUB_SERVER_URL: 'https://github.com',
+      GITHUB_SHA: head,
       RUNNER_TEMP: root,
     },
   });
