@@ -3,8 +3,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const ActionFiles = ['.github', ':(glob)**/action.yml', ':(glob)**/action.yaml'];
+const ActionFiles = ['.github/workflows', ':(glob)**/action.yml', ':(glob)**/action.yaml'];
 const PinnedAction = /[\w.-]+\/[\w./-]+@[0-9a-f]{40}/gu;
+const RemovedUse = new RegExp(String.raw`^-\s*(?:-\s+)?uses:\s*["']?(${PinnedAction.source})`, 'gmu');
 const EmptyTree = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 const ServerUrl = process.env.GITHUB_SERVER_URL;
 const GitTimeoutMilliseconds = 120_000;
@@ -39,14 +40,10 @@ function listNewActions() {
     const diff = ['diff', '--text', '--no-color', '--no-ext-diff', '--no-renames', '--unified=0'];
     const changes = git([...inRepository, ...diff, base, head, '--', ...ActionFiles], { env: jobTokenEnv() });
     // An added comment costs only a needless check, but a removed one must not hide that its action is used now.
-    const usedBefore = listActions(changes, /^-(?!\s*#)/u);
-    return listActions(changes, /^\+/u).difference(usedBefore);
+    const removed = [...changes.matchAll(RemovedUse)].map((match) => match[1]);
+    const added = changes.split('\n').filter((line) => line.startsWith('+'));
+    return new Set(added.flatMap((line) => line.match(PinnedAction) ?? [])).difference(new Set(removed));
   });
-}
-
-function listActions(changes, linePattern) {
-  const lines = changes.split('\n').filter((line) => linePattern.test(line));
-  return new Set(lines.flatMap((line) => line.match(PinnedAction) ?? []));
 }
 
 function commitsToCompare() {

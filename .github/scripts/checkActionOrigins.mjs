@@ -38,6 +38,12 @@ try {
       confirmed('owner/action', released),
       { baseContent: use('owner/action', released).replace('- uses', '# - uses') },
     ],
+    [
+      'an action that an earlier line only mentions',
+      use('owner/action', released),
+      confirmed('owner/action', released),
+      { baseContent: use('owner/action', old).replace('# v1', `# not owner/action@${released}`) },
+    ],
     ['no base', use('owner/action', old), confirmed('owner/action', old), { before: '0'.repeat(40) }],
     [
       'an action in a renamed file',
