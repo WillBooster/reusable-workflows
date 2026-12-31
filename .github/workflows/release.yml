@@ -235,29 +235,6 @@ jobs:
         with:
           has-takumi-guard-token: ${{ env.HAS_TAKUMI_GUARD_TOKEN }}
           has-verdaccio-token: ${{ env.HAS_VERDACCIO_TOKEN }}
-      # npm cannot read the isolated layout, so these release scripts install again with the hoisted linker, inside the
-      # Release step and next to its credentials, unless bunfig.toml already asks for that linker. Their other callers
-      # still need that install. The two replacements must match those of the scripts, or they install again.
-      - if: ${{ steps.env-info.outputs.runner == 'bun' }}
-        name: Choose the hoisted linker for releases to npm
-        run: |
-          node -e '
-            const fs = require("node:fs");
-            const read = (path) => (fs.existsSync(path) ? JSON.parse(fs.readFileSync(path, "utf8")) : {});
-            const plugins = (read(".releaserc.json").plugins ?? []).map((plugin) => [plugin].flat()[0]);
-            const usesNpm = plugins.includes("@semantic-release/npm") || plugins.includes("@willbooster/wb");
-            const reinstalls = /\bwb release\b|\bprepareNpmCompatibleRelease\b/.test(read("package.json").scripts?.release);
-            if (!usesNpm || !reinstalls) process.exit();
-            const bunfig = fs.readFileSync("bunfig.toml", "utf8");
-            const hoisted = bunfig
-              .replace(/^(\s*linker\s*=\s*)["\x27]isolated["\x27]/mu, "$1\"hoisted\"")
-              .replace(/^\s*globalStore\s*=\s*true[^\n]*\n?/mu, "");
-            if (hoisted === bunfig) process.exit();
-            fs.writeFileSync("bunfig.toml", hoisted);
-            console.log("Installing with the hoisted linker.");
-          '
-          # Keeps the change out of the commits of the release.
-          git diff --quiet -- bunfig.toml || git update-index --skip-worktree -- bunfig.toml
       # With a registry token (Verdaccio and/or Takumi Guard), resolve and download with
       # lifecycle scripts disabled so repository- or dependency-defined preinstall/postinstall
       # can never read the step-scoped tokens (#449); the tokenless step below replays the
@@ -410,6 +387,36 @@ jobs:
           fi
         env:
           GITHUB_TOKEN: ${{ github.token }}
+      # npm cannot read the isolated layout, so these release scripts install again with the hoisted linker, next to the
+      # credentials of the Release step, unless bunfig.toml already asks for that linker. This step does it for them
+      # without credentials. The build comes first because some builds fail on the hoisted layout. The two replacements
+      # must match those of the scripts, or they install again.
+      - if: ${{ steps.stale-check.outputs.stale != 'true' && steps.env-info.outputs.runner == 'bun' }}
+        name: Install with the hoisted linker for releases to npm
+        shell: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL bash -e {0}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const read = (path) => (fs.existsSync(path) ? JSON.parse(fs.readFileSync(path, "utf8")) : {});
+            const plugins = (read(".releaserc.json").plugins ?? []).map((plugin) => [plugin].flat()[0]);
+            const usesNpm = plugins.includes("@semantic-release/npm") || plugins.includes("@willbooster/wb");
+            const reinstalls = /\bwb release\b|\bprepareNpmCompatibleRelease\b/.test(read("package.json").scripts?.release);
+            if (!usesNpm || !reinstalls) process.exit();
+            const bunfig = fs.readFileSync("bunfig.toml", "utf8");
+            const hoisted = bunfig
+              .replace(/^(\s*linker\s*=\s*)["\x27]isolated["\x27]/mu, "$1\"hoisted\"")
+              .replace(/^\s*globalStore\s*=\s*true[^\n]*\n?/mu, "");
+            if (hoisted !== bunfig) fs.writeFileSync("bunfig.toml", hoisted);
+          '
+          if ! git diff --quiet -- bunfig.toml; then
+            : # Keeps the change out of the commits of the release.
+            git update-index --skip-worktree -- bunfig.toml
+            : # Links left from the isolated layout would make packages resolve from the global store.
+            git ls-files -z -- package.json '**/package.json' | while IFS= read -r -d '' FILE; do
+              rm -rf "$(dirname "$FILE")/node_modules"
+            done
+            bun install --frozen-lockfile
+          fi
       # This baseline feeds the new-release check that gates the deploy trigger and the
       # Discord notification, and the re-run check, so skip it (and its fetch cost) when
       # none of them applies.
