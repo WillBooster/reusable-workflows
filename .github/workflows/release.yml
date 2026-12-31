@@ -415,7 +415,12 @@ jobs:
             const plugins = config.plugins ?? defaultPlugins;
             const options = plugins.map((plugin) => [plugin].flat()).find(([name]) => (name.path ?? name) === analyzer)?.[1];
             const releaseRules = [{ breaking: true, release: "major" }, { type: "feat", release: "minor" }, { release: "patch" }];
-            config.plugins = [[analyzer, { ...options, releaseRules }], ...plugins];
+            // The default parser of the analyzer does not see the breaking change in a header such as "feat!: x".
+            const parserOpts = {
+              breakingHeaderPattern: "^(\\w*)(?:\\((.*)\\))?!: (.*)$",
+              headerPattern: "^(\\w*)(?:\\((.*)\\))?!?: (.*)$",
+            };
+            config.plugins = [[analyzer, { parserOpts, ...options, releaseRules }], ...plugins];
             fs.writeFileSync(path, JSON.stringify(config, undefined, 2));
           '
       - if: ${{ steps.stale-check.outputs.stale != 'true' }}
