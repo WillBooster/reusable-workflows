@@ -125,16 +125,12 @@ jobs:
           # Any failure to confirm the admission leaves the version rejected. The response goes to a file,
           # because curl can remove the incomplete response of a failed attempt only from a file.
           is_admitted() {
-            local request response_file status=1
+            local request response_file="$RUNNER_TEMP/admission.json"
             request="$(jq --null-input --arg name "$1" --arg version "$2" '{json: {ecosystem: "cargo", $name, $version}}')"
-            response_file="$(mktemp)"
-            if curl --max-time 10 --fail --show-error --silent --retry 5 --output "$response_file" \
-              -H 'content-type: application/json' --data-binary "$request" https://pkg-preflight.up.railway.app/rpc/isAdmitted; then
+            curl --max-time 10 --fail --show-error --silent --retry 5 --output "$response_file" \
+              -H 'content-type: application/json' --data-binary "$request" https://pkg-preflight.up.railway.app/rpc/isAdmitted &&
               # jq 1.6 exits with 0 for an empty response, so only its output counts.
-              [[ "$(jq '.json.isAdmitted' "$response_file")" == true ]] && status=0
-            fi
-            rm -f "$response_file"
-            return "$status"
+              [[ "$(jq '.json.isAdmitted' "$response_file")" == true ]]
           }
           base_packages="$(git show HEAD^1:./Cargo.lock 2> /dev/null | crates_io_packages)"
           failed=0

@@ -100,6 +100,7 @@ async function runStep({ base, ...fixture }) {
       GITHUB_TOKEN: 'token',
       MIN_AGE_DAYS: String(step.env.MIN_AGE_DAYS),
       PATH: `${bin}:${process.env.PATH}`,
+      RUNNER_TEMP: bin,
     },
   });
 }
