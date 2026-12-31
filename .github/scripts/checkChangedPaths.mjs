@@ -88,7 +88,9 @@ try {
   }
   comparison = { files: [docs] };
   requestedRuns = 0;
-  await runAction({ ...docsOnly, already_skipped: 'true' });
+  const decided = await runAction({ ...docsOnly, already_skipped: 'true' });
+  assert.equal(decided.code, 0);
+  assert.equal(decided.output.changes_lockfile, 'false');
   assert.equal(requestedRuns, 0, 'A decided skip must not look for tested commits');
   assert.notEqual((await runAction({ paths_ignore: 'docs/**' })).code, 0, 'Malformed patterns must fail the job');
   console.log(`Checked the decision to skip tests for ${cases.length} pull request diffs.`);
