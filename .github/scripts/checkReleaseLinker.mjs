@@ -13,6 +13,7 @@ assert.deepEqual(
   orderedNames
 );
 assert.equal(installStep.env, undefined);
+assert.match(installStep.shell, /^env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL bash /);
 
 const isolated = '[install]\nexact = true\nglobalStore = true\nlinker = "isolated"\n\n[test]\nroot = "test"\n';
 const hoisted = '[install]\nexact = true\nlinker = "hoisted"\n\n[test]\nroot = "test"\n';
