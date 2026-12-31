@@ -47,7 +47,7 @@ if (args.some((arg) => arg.startsWith('https://index.crates.io/'))) {
   const pubtime = new Date(Date.now() - ageDays * 86_400_000 - 60_000).toISOString().replace(/\\.\\d+Z$/, 'Z');
   console.log(JSON.stringify({ name: 'foo', vers: head, pubtime }));
 } else if (args.includes('https://pkg-preflight.up.railway.app/rpc/isAdmitted')) {
-  const { json } = await Bun.stdin.json();
+  const { json } = JSON.parse(args[args.indexOf('--data-binary') + 1]);
   if (!admission || !Bun.deepEquals(json, { ecosystem: 'cargo', name: 'foo', version: head })) process.exit(22);
   console.log(JSON.stringify(admission));
 } else {

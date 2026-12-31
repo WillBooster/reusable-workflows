@@ -108,12 +108,19 @@ jobs:
               $0 == "source = \"registry+https://github.com/rust-lang/crates.io-index\"" || $0 == "source = \"sparse+https://index.crates.io/\"" { print name, version }' |
               tr -d '"' | sort -u
           }
-          # Any failure to confirm the admission leaves the decision to the advisories.
+          # Any failure to confirm the admission leaves the decision to the advisories. The loop replaces the option
+          # `--retry`, which would write the response after the incomplete one of a failed attempt.
           is_admitted() {
-            jq --null-input --arg name "$1" --arg version "$2" '{json: {ecosystem: "cargo", $name, $version}}' |
-              curl --connect-timeout 10 --max-time 60 --fail --show-error --silent --retry 2 \
-                -H 'content-type: application/json' --data-binary @- https://pkg-preflight.up.railway.app/rpc/isAdmitted |
-              jq --exit-status '.json.isAdmitted == true' > /dev/null
+            local request response
+            request="$(jq --null-input --arg name "$1" --arg version "$2" '{json: {ecosystem: "cargo", $name, $version}}')"
+            for _ in 1 2 3; do
+              if response="$(curl --connect-timeout 10 --max-time 60 --fail --show-error --silent \
+                -H 'content-type: application/json' --data-binary "$request" https://pkg-preflight.up.railway.app/rpc/isAdmitted)"; then
+                jq --exit-status '.json.isAdmitted == true' <<< "$response" > /dev/null
+                return
+              fi
+            done
+            return 1
           }
           # Any failure to confirm the fix, such as an API error, leaves the version rejected. Advisories omit
           # the build metadata of a version, and crates.io refuses a second version that differs only in it.
