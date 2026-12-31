@@ -3,8 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 
 const workflow = Bun.YAML.parse(await fs.readFile('.github/workflows/semantic-pr.yml', 'utf8'));
-const [step] = workflow.jobs['semantic-pr'].steps;
-assert.equal(step.shell, 'node {0}');
+const step = workflow.jobs['semantic-pr'].steps.find(({ shell }) => shell === 'node {0}');
 assert.deepEqual(step.env, {
   GITHUB_TOKEN: '${{ github.token }}',
   PULL_REQUEST_URL: '${{ github.event.pull_request.url }}',

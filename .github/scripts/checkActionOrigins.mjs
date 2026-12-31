@@ -28,6 +28,7 @@ try {
 
   const confirmed = (name, sha) => `Origin confirmed on a branch of owner/action: ${name}@${sha}\n`;
   const foreign = (sha) => new RegExp(`^::error::No branch or tag of owner/action .*: owner/action@${sha}\n$`, 'u');
+  const useTestWorkflow = '#\n    uses: WillBooster/reusable-workflows/.github/workflows/test.yml@main\n';
   const cases = [
     ['a release on another branch', use('owner/action', released), confirmed('owner/action', released)],
     ['an action in a directory', use('owner/action/sub', released), confirmed('owner/action', released)],
@@ -51,6 +52,24 @@ try {
       'a commit that only a tag has',
       use('owner/action', tagged),
       new RegExp(`^::warning::Only a tag of owner/action .*: owner/action@${tagged}\n$`, 'u'),
+    ],
+    [
+      'a repository whose test workflow runs the check',
+      use('owner/action', forked),
+      '',
+      { baseContent: useTestWorkflow, unlessInTestWorkflow: true },
+    ],
+    [
+      'a change that adds the test workflow',
+      `${useTestWorkflow}${use('owner/action', forked)}`,
+      foreign(forked),
+      { isForeign: true, unlessInTestWorkflow: true },
+    ],
+    [
+      'the event pull_request_target',
+      use('owner/action', forked),
+      /^::warning::The origins .* were not checked: pull_request_target/u,
+      { eventName: 'pull_request_target' },
     ],
     ['a commit of a fork', use('owner/action', forked), foreign(forked), { isForeign: true }],
     ['a missing repository', use('owner/gone', old), /^::warning::Origin not checked: owner\/gone@/u],
@@ -93,11 +112,13 @@ async function check(content, options) {
       ...process.env,
       GIT_CONFIG_GLOBAL: gitConfig,
       GIT_TRACE_PACKET: gitTrace,
+      GITHUB_EVENT_NAME: options.eventName ?? 'pull_request',
       GITHUB_EVENT_PATH: eventPath,
       GITHUB_OUTPUT: outputPath,
       GITHUB_REPOSITORY: `owner/${path.basename(directory)}`,
       GITHUB_SERVER_URL: 'https://github.com',
       GITHUB_SHA: head,
+      INPUT_UNLESS_IN_TEST_WORKFLOW: String(options.unlessInTestWorkflow ?? false),
       RUNNER_TEMP: root,
     },
   });

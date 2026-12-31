@@ -38,6 +38,7 @@ function listPinnedCommitsOfChangedFiles() {
     // Git downloads the files that the diff needs, and no others.
     const fetch = ['fetch', '--quiet', '--no-tags', '--depth=2', '--filter=blob:none', 'origin'];
     git([...inRepository, ...fetch, ...fetchedCommits], { env: jobTokenEnv() });
+    if (process.env.INPUT_UNLESS_IN_TEST_WORKFLOW === 'true' && callsTestWorkflow(inRepository, base)) return new Set();
     const diff = ['diff', '--text', '--no-color', '--no-ext-diff', '--no-renames', '--unified=1000000'];
     const changes = git([...inRepository, ...diff, base, head, '--', ...ActionFiles], { env: jobTokenEnv() });
     // The actions of unchanged lines count too, because a change elsewhere in the file can put them into use.
@@ -49,8 +50,19 @@ function listPinnedCommitsOfChangedFiles() {
   });
 }
 
+/** Whether the base commit calls `test.yml`, which checks the origins as well. The change itself must not decide it. */
+function callsTestWorkflow(inRepository, base) {
+  const call = '^[^#]*uses:.*WillBooster/reusable-workflows/\\.github/workflows/test\\.yml@';
+  const grep = ['grep', '--quiet', '--ignore-case', '--extended-regexp', call, base, '--', '.github/workflows'];
+  const { error, status, stderr } = runGit([...inRepository, ...grep], { env: jobTokenEnv() });
+  if (error || status > 1) throw new Error(error?.message ?? stderr.trim());
+  return status === 0;
+}
+
 function commitsToCompare() {
-  const { before, pull_request: pullRequest } = JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
+  // Its commit is the one of the base branch, which says nothing about the change.
+  if (process.env.GITHUB_EVENT_NAME === 'pull_request_target') throw new Error('pull_request_target is not supported');
+  const { before, pull_request: pullRequest } = readEvent();
   const head = process.env.GITHUB_SHA;
   // The merge commit of a pull request also contains what its base branch has got since the event's base commit.
   if (pullRequest) return { base: `${head}^1`, fetchedCommits: [head], head };
@@ -59,10 +71,15 @@ function commitsToCompare() {
   return { base: EmptyTree, fetchedCommits: [head], head };
 }
 
+function readEvent() {
+  return JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
+}
+
 /** Only for the repository of the job: the repositories of the actions must not receive the token. */
 function jobTokenEnv() {
   const token = process.env.INPUT_TOKEN;
-  if (!token) return {};
+  // A public repository needs none, and the job may lack the permission to read contents.
+  if (!token || readEvent().repository?.private === false) return {};
   return {
     GIT_CONFIG_COUNT: '1',
     GIT_CONFIG_KEY_0: `http.${ServerUrl}/.extraheader`,
@@ -102,14 +119,18 @@ function withTemporaryDirectory(use) {
 
 /** Returns an empty string when the command fails with the expected message. */
 function git(args, { env, expectedFailure } = {}) {
-  const { error, status, stderr, stdout } = spawnSync('git', args, {
+  const { error, status, stderr, stdout } = runGit(args, { env });
+  if (status === 0) return stdout;
+  if (!error && expectedFailure?.test(stderr)) return '';
+  throw new Error(error?.message ?? stderr.trim());
+}
+
+function runGit(args, { env }) {
+  return spawnSync('git', args, {
     encoding: 'utf8',
     // Otherwise Git would ask for a password when a repository does not exist.
     env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...env },
     maxBuffer: 100 * 1024 * 1024,
     timeout: Math.max(1, Math.min(GitTimeoutMilliseconds, Deadline - Date.now())),
   });
-  if (status === 0) return stdout;
-  if (!error && expectedFailure?.test(stderr)) return '';
-  throw new Error(error?.message ?? stderr.trim());
 }

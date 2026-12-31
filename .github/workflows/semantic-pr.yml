@@ -13,13 +13,29 @@ jobs:
     # `small` includes runners whose old OS cannot run mise.toml tools such as fnox, so this job may
     # use only the Node (18+) and gh already on the runner's PATH.
     runs-on: ${{ (toJSON(github.event.repository.private) == 'false' && 'ubuntu-latest') || fromJSON('["self-hosted", "small"]') }}
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
+      # For the repositories without the shared test.yml. It reads the change as text and runs nothing of it. A caller that
+      # does not grant `contents: read` gets the warning that nothing was checked.
+      - id: action_origins
+        name: Check the origins of changed GitHub Actions
+        # Only a commit from elsewhere must fail the job, not a crash or a timeout.
+        continue-on-error: true
+        timeout-minutes: 10
+        uses: WillBooster/reusable-workflows/.github/actions/check-action-origins@main
+        with:
+          unless_in_test_workflow: true
+      - if: ${{ steps.action_origins.outputs.foreign == 'true' }}
+        name: Reject actions from outside their repository
+        run: |
+          echo '::error::A changed workflow uses a commit that its GitHub Action never published. The step above tells which one and how to fix it.'
+          exit 1
       # Replaces amannn/action-semantic-pull-request with the same rules (its default types and the
       # conventional-changelog header patterns), so no third-party code runs with the token.
       # The PR title is an attacker-controlled script-injection source, so it is read at run time
       # instead of being interpolated into the script.
-      - shell: node {0}
+      - if: ${{ !cancelled() }}
+        shell: node {0}
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PULL_REQUEST_URL: ${{ github.event.pull_request.url }}

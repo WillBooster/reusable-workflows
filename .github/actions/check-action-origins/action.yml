@@ -4,6 +4,8 @@ inputs:
   token:
     description: Reads the repository of the job
     default: ${{ github.token }}
+  unless_in_test_workflow:
+    description: '`true` to skip the check in a repository that calls the shared test.yml, which runs it as well'
 outputs:
   foreign:
     description: '`true` if there is such a commit'
