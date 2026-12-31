@@ -23,6 +23,12 @@ async function main() {
   const comparison = await fetchComparison();
   const shouldSkip = (paths.length > 0 || pathsIgnore.length > 0) && (await canSkip(comparison, paths, pathsIgnore));
   const changesLockfile = !comparison || needsTests(comparison.files, LOCKFILE_PATTERNS, []);
+  if (changesLockfile && !shouldSkip) {
+    // The summary may already show that skip-duplicate-actions would skip the tests.
+    const reason = 'Do not skip the tests for an earlier success, because the pull request may change a lockfile.';
+    console.log(reason);
+    fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n\n**${reason}**\n`);
+  }
   fs.appendFileSync(process.env.GITHUB_OUTPUT, `should_skip=${shouldSkip}\nchanges_lockfile=${changesLockfile}\n`);
 }
 
