@@ -1,0 +1,5 @@
+name: Check action origins
+description: Warns when a change starts to use a commit of a GitHub Action that is on no branch of the repository named in the workflow.
+runs:
+  using: node24
+  main: index.cjs

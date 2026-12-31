@@ -282,6 +282,8 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-yarn-v1-
 
+      - name: Check the origins of changed GitHub Actions
+        uses: WillBooster/reusable-workflows/.github/actions/check-action-origins@main
       - name: Inspect dependency lockfile changes
         run: |
           # PkgPreflight is a WillBooster internal service; this uploads changed lockfiles before install, and

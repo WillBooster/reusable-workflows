@@ -19,7 +19,19 @@ permissions:
   contents: read
 
 jobs:
+  action-origins:
+    runs-on: ubuntu-latest
+    steps:
+      # This job must not run any action, because the change may have replaced it.
+      - name: Check the origins of changed actions
+        run: |
+          git init --quiet .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch --quiet --depth 1 origin "$GITHUB_SHA"
+          git checkout --quiet FETCH_HEAD
+          node .github/actions/check-action-origins/index.cjs
   actionlint:
+    needs: action-origins
     runs-on: ubuntu-latest
     env:
       ACTIONLINT_VERSION: 1.7.12
