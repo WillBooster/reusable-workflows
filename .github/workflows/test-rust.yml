@@ -170,9 +170,11 @@ jobs:
             # pull request, which can change while this job runs.
             env -u GITHUB_TOKEN node "$RUNNER_TEMP/create-pkg-preflight-request.cjs"
           }
-          # A file of its own, because the script can exit before a pipe has taken its whole response.
+          # Files instead of pipes, because the script can exit before a pipe has taken its whole response.
+          output="$RUNNER_TEMP/pkg-preflight-output.log"
           errors="$RUNNER_TEMP/pkg-preflight-errors.log"
-          if inspect 2> "$errors"; then status=0; else status=1; fi
+          if inspect > "$output" 2> "$errors"; then status=0; else status=1; fi
+          cat "$output"
           cat "$errors" >&2
           if grep -q '^pkg-preflight rejected dependency lockfile changes' "$errors"; then exit 1; fi
           if [ "$status" -ne 0 ]; then echo '::warning::The changed crates were not inspected.'; fi
