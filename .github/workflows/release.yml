@@ -410,7 +410,7 @@ jobs:
             const options = config.plugins?.map((plugin) => [plugin].flat()).find(([name]) => name === analyzer)?.[1];
             // Without either, the analyzer does not see the breaking change in a header such as "feat!: x".
             if (options?.preset !== "conventionalcommits" && !options?.parserOpts?.breakingHeaderPattern) {
-              console.log(`::warning::${path} does not tell ${analyzer} how to parse breaking headers, so commits such as chore release nothing by themselves.`);
+              console.log(`::warning::${path} does not tell ${analyzer} how to parse breaking headers, so this release follows only the rules configured there.`);
               process.exit();
             }
             const releaseRules = [{ breaking: true, release: "major" }, { type: "feat", release: "minor" }, { release: "patch" }];
