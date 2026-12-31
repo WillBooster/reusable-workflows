@@ -83,7 +83,7 @@ try {
       after: changed === 'app/uv.lock' ? files[changed] : 'HEAD:app/uv.lock\n',
       uvSettings: { before, after: settingsAt('HEAD') },
     };
-    assert.deepEqual(result.sent, changed.startsWith('app/') ? [request] : undefined, changed);
+    assert.deepEqual(result.sent, changed.startsWith('app/') ? { json: { files: [request] } } : undefined, changed);
   }
   console.log(`Checked the pkg-preflight request for ${cases.length} outcomes and the settings of uv.`);
 } finally {
@@ -128,7 +128,7 @@ async function runScript({
     },
   });
   const sent = await fs.readFile(path.join(cwd, 'sent.json'), 'utf8').then(
-    (request) => JSON.parse(request).json.files,
+    (request) => JSON.parse(request),
     () => undefined
   );
   return { ...result, sent };
