@@ -21,11 +21,12 @@ main();
 async function main() {
   const paths = parsePatterns('paths');
   const pathsIgnore = parsePatterns('paths_ignore');
-  const comparison = await fetchComparison();
+  const hasPatterns = paths.length > 0 || pathsIgnore.length > 0;
   const alreadySkipped = getInput('already_skipped') === 'true';
+  const comparison = alreadySkipped || hasPatterns ? await fetchComparison() : undefined;
   const shouldSkip =
     (alreadySkipped && comparison !== undefined && !needsTests(comparison.files, LOCKFILE_PATTERNS, [])) ||
-    ((paths.length > 0 || pathsIgnore.length > 0) && (await canSkip(comparison, paths, pathsIgnore)));
+    (hasPatterns && (await canSkip(comparison, paths, pathsIgnore)));
   if (alreadySkipped && !shouldSkip) {
     const reason = 'Run the tests despite an earlier success, because the pull request may change a lockfile.';
     console.log(reason);
