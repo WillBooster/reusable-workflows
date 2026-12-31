@@ -5,8 +5,9 @@ const path = require('node:path');
 
 const ActionFiles = ['.github/workflows', ':(glob)**/action.yml', ':(glob)**/action.yaml'];
 const PinnedAction = /([\w.-]+\/[\w.-]+)(?:\/[\w./-]+)?(@[0-9a-f]{40})/gu;
-// A line of a diff. Other lines can only mention an action, such as in a comment, or use it in a form that is not recognized.
-const UsesLine = new RegExp(`^.\\s*(?:-\\s+)?["']?uses["']?\\s*:\\s*["']?${PinnedAction.source}`, 'u');
+// In a line of a diff, whose first character is not of the file. A `#` after a quote may be in quotes, so such a line counts
+// as code. Code can fail the check, and a comment only warns.
+const Comment = /(?<=^(?:.|[^'"]*\s))#.*$/u;
 const EmptyTree = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 const ServerUrl = process.env.GITHUB_SERVER_URL;
 const GitTimeoutMilliseconds = 120_000;
@@ -46,10 +47,10 @@ function listPinnedCommitsOfChangedFiles() {
     // The actions of unchanged lines count too, because a change elsewhere in the file can put them into use.
     const lines = changes.split('\n').filter((line) => !line.startsWith('-'));
     // The actions of one repository, such as codeql-action, share a commit.
-    const used = lines.map((line) => UsesLine.exec(line)).filter(Boolean);
-    const usedCommits = new Set(used.map(([, repository, commit]) => repository + commit));
-    const mentioned = lines.join('\n').matchAll(PinnedAction);
-    const pinnedCommits = new Set(Array.from(mentioned, ([, repository, commit]) => repository + commit));
+    const listCommits = (text) =>
+      Array.from(text.matchAll(PinnedAction), ([, repository, commit]) => repository + commit);
+    const usedCommits = new Set(listCommits(lines.map((line) => line.replace(Comment, '')).join('\n')));
+    const pinnedCommits = new Set(listCommits(lines.join('\n')));
     return new Map(Array.from(pinnedCommits, (pinnedCommit) => [pinnedCommit, usedCommits.has(pinnedCommit)]));
   });
 }

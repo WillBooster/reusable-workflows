@@ -54,9 +54,15 @@ try {
       new RegExp(`^::warning::Only a tag of owner/action .*: owner/action@${tagged}\n$`, 'u'),
     ],
     [
-      'a commit of a fork in a comment and in a script',
-      `# ${use('owner/action', forked).trim().split('\n').at(-1)}\n#      - run: echo owner/action@${forked}\n`,
+      'a commit of a fork in a comment',
+      `# ${use('owner/action', forked).trim().split('\n').at(-1)}\n`,
       new RegExp(`^::warning::No branch or tag of owner/action .*: owner/action@${forked}\n$`, 'u'),
+    ],
+    [
+      'a commit of a fork in another style',
+      `      - { name: 'a #b', uses: owner/action@${forked} }\n`,
+      foreign(forked),
+      { isForeign: true },
     ],
     [
       'a commit of a fork after a confirmed action',
