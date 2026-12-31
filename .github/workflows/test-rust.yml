@@ -108,22 +108,23 @@ jobs:
               $0 == "source = \"registry+https://github.com/rust-lang/crates.io-index\"" || $0 == "source = \"sparse+https://index.crates.io/\"" { print name, version }' |
               tr -d '"' | sort -u
           }
+          # Both lookups below write the response to a file, because curl can remove the incomplete response of
+          # a failed attempt only from a file, and are short enough for several versions in the step's time.
           # Advisories omit the build metadata of a version, and crates.io refuses a second version that differs only in it.
           fixes_reviewed_advisory() {
-            local name="$1" version="$2" old_version advisories
+            local name="$1" version="$2" old_version response_file="$RUNNER_TEMP/advisories.json"
             while read -r old_version; do
-              if advisories="$(curl --connect-timeout 10 --max-time 60 --fail --show-error --silent --retry 5 --get \
+              if curl --max-time 15 --fail --show-error --silent --retry 5 --output "$response_file" --get \
                 -H "authorization: Bearer $GITHUB_TOKEN" -d ecosystem=rust -d type=reviewed -d per_page=100 \
-                --data-urlencode "affects=$name@$old_version" https://api.github.com/advisories)" &&
+                --data-urlencode "affects=$name@$old_version" https://api.github.com/advisories &&
                 jq --exit-status --arg name "$name" --arg version "$version" 'any(.[]; .withdrawn_at == null and any(.vulnerabilities[];
-                  .package.ecosystem == "rust" and .package.name == $name and (.first_patched_version | strings | sub("[+].*"; "")) == ($version | sub("[+].*"; ""))))' <<< "$advisories" > /dev/null; then
+                  .package.ecosystem == "rust" and .package.name == $name and (.first_patched_version | strings | sub("[+].*"; "")) == ($version | sub("[+].*"; ""))))' "$response_file" > /dev/null; then
                 return 0
               fi
             done < <(awk -v name="$name" '$1 == name { print $2 }' <<< "$base_packages")
             return 1
           }
-          # Any failure to confirm the admission leaves the version rejected. The response goes to a file,
-          # because curl can remove the incomplete response of a failed attempt only from a file.
+          # Any failure to confirm the admission leaves the version rejected.
           is_admitted() {
             local request answer="" response_file="$RUNNER_TEMP/admission.json"
             request="$(jq --null-input --arg name "$1" --arg version "$2" '{json: {ecosystem: "cargo", $name, $version}}')"

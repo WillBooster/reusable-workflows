@@ -56,7 +56,8 @@ if (args.some((arg) => arg.startsWith('https://index.crates.io/'))) {
   if (!advisory || !isAdvisoryRequest) process.exit(22);
   const { ecosystem, name, patched, withdrawnAt = null } = advisory;
   const vulnerabilities = [{ package: { ecosystem, name }, first_patched_version: patched }];
-  console.log(JSON.stringify(args.includes('affects=' + advisory.affects) ? [{ withdrawn_at: withdrawnAt, vulnerabilities }] : []));
+  const advisories = args.includes('affects=' + advisory.affects) ? [{ withdrawn_at: withdrawnAt, vulnerabilities }] : [];
+  await Bun.write(args[args.indexOf('--output') + 1], JSON.stringify(advisories));
 }
 `;
 
