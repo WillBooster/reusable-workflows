@@ -14,7 +14,7 @@ const cases = [
   ['an old version', { ageDays: 8 }, true],
   ['an old version in the first lockfile', { ageDays: 8, base: null }, true],
   ['a young version without an advisory', { advisory: { ...fix, affects: 'bar@1.0.0' } }, false],
-  ['a young version that fixes the base version', { advisory: fix, admission: { json: { isAdmitted: false } } }, true],
+  ['a young version that fixes the base version', { advisory: fix }, true],
   ['a young version after the first fixed one', { advisory: fix, head: '1.0.2' }, false],
   [
     'a fix whose version has build metadata',
@@ -38,7 +38,6 @@ const cases = [
   ['a version that is not admitted', { admission: { json: { isAdmitted: false } } }, false],
   ['an unexpected answer about the admission', { admission: { isAdmitted: true } }, false],
   ['an empty answer about the admission', { admission: '' }, false],
-  ['a fix while the admissions are unavailable', { advisory: fix }, true],
 ];
 
 const curlStub = `#!/usr/bin/env bun
@@ -48,6 +47,7 @@ if (args.some((arg) => arg.startsWith('https://index.crates.io/'))) {
   const pubtime = new Date(Date.now() - ageDays * 86_400_000 - 60_000).toISOString().replace(/\\.\\d+Z$/, 'Z');
   console.log(JSON.stringify({ name: 'foo', vers: head, pubtime }));
 } else if (args.includes('https://pkg-preflight.up.railway.app/rpc/isAdmitted')) {
+  console.error('isAdmitted');
   const { json } = JSON.parse(args[args.indexOf('--data-binary') + 1]);
   if (admission === undefined || !Bun.deepEquals(json, { ecosystem: 'cargo', name: 'foo', version: head })) process.exit(22);
   await Bun.write(args[args.indexOf('--output') + 1], admission && JSON.stringify(admission));
@@ -67,6 +67,8 @@ try {
     const input = { base: '1.0.0', head: '1.0.1', ...fixture };
     const result = await runStep(input);
     assert.equal(result.status, allowed ? 0 : 1, `${name}: ${result.stdout}${result.stderr}`);
+    // A slow admission service must not hold up a fix that an advisory names.
+    if (allowed && fixture.advisory) assert.doesNotMatch(result.stderr, /isAdmitted/, name);
     assert.equal(result.stdout.startsWith(`::error::foo ${input.head} was published 1 day`), !allowed, name);
   }
   console.log(`Checked the publish age of a crate for ${cases.length} cases.`);

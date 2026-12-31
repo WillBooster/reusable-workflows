@@ -108,8 +108,7 @@ jobs:
               $0 == "source = \"registry+https://github.com/rust-lang/crates.io-index\"" || $0 == "source = \"sparse+https://index.crates.io/\"" { print name, version }' |
               tr -d '"' | sort -u
           }
-          # Any failure to confirm the fix, such as an API error, leaves the version rejected. Advisories omit
-          # the build metadata of a version, and crates.io refuses a second version that differs only in it.
+          # Advisories omit the build metadata of a version, and crates.io refuses a second version that differs only in it.
           fixes_reviewed_advisory() {
             local name="$1" version="$2" old_version advisories
             while read -r old_version; do
