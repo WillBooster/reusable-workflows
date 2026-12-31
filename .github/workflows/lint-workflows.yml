@@ -26,11 +26,12 @@ jobs:
       - name: Check the origins of changed actions
         run: |
           git init --quiet .
-          git fetch --quiet --depth 1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA" && git checkout --quiet FETCH_HEAD || {
-            echo '::warning::The origins of changed GitHub Actions were not checked: the change could not be fetched.'
+          : # The change may have replaced the checker as well. It fetches the change by itself.
+          git fetch --quiet --depth 1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" main && git show FETCH_HEAD:.github/actions/check-action-origins/index.cjs > check.cjs || {
+            echo '::warning::The origins of changed GitHub Actions were not checked: the checker could not be read from main.'
             exit 0
           }
-          node .github/actions/check-action-origins/index.cjs
+          node check.cjs
   actionlint:
     needs: action-origins
     runs-on: ubuntu-latest
