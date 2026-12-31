@@ -117,20 +117,8 @@ jobs:
         uses: WillBooster/reusable-workflows/.github/actions/clear-stale-skip-worktree@main
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           ref: ${{ inputs.branch }}
-      # Secrets are passed via env and written with printf so that quotes or backslashes in
-      # their values cannot break out of the shell command.
-      - if: ${{ inputs.file_path_1 && env.HAS_FILE_CONTENT_1 == 'true' }}
-        run: printf '%s\n' "$FILE_CONTENT_1" > "$FILE_PATH_1"
-        env:
-          FILE_CONTENT_1: ${{ secrets.FILE_CONTENT_1 }}
-          FILE_PATH_1: ${{ inputs.file_path_1 }}
-      - if: ${{ inputs.file_path_2 && env.HAS_FILE_CONTENT_2 == 'true' }}
-        run: printf '%s\n' "$FILE_CONTENT_2" > "$FILE_PATH_2"
-        env:
-          FILE_CONTENT_2: ${{ secrets.FILE_CONTENT_2 }}
-          FILE_PATH_2: ${{ inputs.file_path_2 }}
-
       - name: Check version files
         id: check-ver
         run: |
@@ -264,11 +252,31 @@ jobs:
             ${{ steps.env-info.outputs.runner }} install
           fi
 
+      # Git reads the token from the environment, so install scripts never find it on disk, not even those of an install
+      # inside a later step. The empty value turns off the helpers of the runner.
+      - name: Let Git use GITHUB_TOKEN
+        run: |
+          git config --local --replace-all "credential.$GITHUB_SERVER_URL.helper" ''
+          git config --local --add "credential.$GITHUB_SERVER_URL.helper" '!f() { if [ "$1" = get ]; then printf "username=x-access-token\npassword=%s\n" "$GITHUB_TOKEN"; fi; }; f'
+      # Secrets are passed via env and written with printf so that quotes or backslashes in
+      # their values cannot break out of the shell command. Install scripts must not read them, so
+      # they come after the install and must not replace the registry configs generated above.
+      - if: ${{ inputs.file_path_1 && env.HAS_FILE_CONTENT_1 == 'true' }}
+        run: printf '%s\n' "$FILE_CONTENT_1" > "$FILE_PATH_1"
+        env:
+          FILE_CONTENT_1: ${{ secrets.FILE_CONTENT_1 }}
+          FILE_PATH_1: ${{ inputs.file_path_1 }}
+      - if: ${{ inputs.file_path_2 && env.HAS_FILE_CONTENT_2 == 'true' }}
+        run: printf '%s\n' "$FILE_CONTENT_2" > "$FILE_PATH_2"
+        env:
+          FILE_CONTENT_2: ${{ secrets.FILE_CONTENT_2 }}
+          FILE_PATH_2: ${{ inputs.file_path_2 }}
       - name: Run "common/ci-setup" npm script if exists
         run: if [[ "$(cat package.json)" == *'"common/ci-setup":'* ]]; then ${{ steps.env-info.outputs.runner }} run common/ci-setup; fi
         env:
           # Consumer hooks load env vars through wb/fnox (step-scoped; see the fnox check step above).
           FNOX_AGE_KEY: ${{ secrets.FNOX_AGE_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
           # Consumer hooks may install private packages (e.g. `bunx @willbooster-private/...`),
           # which expand these tokens from the generated .npmrc at run time.
           TAKUMI_GUARD_TOKEN: ${{ secrets.TAKUMI_GUARD_TOKEN }}
@@ -307,6 +315,9 @@ jobs:
           CONTENT_JSON: ${{ toJSON(format('{0} [{1}]({2}) の {3}{4} が[失敗](https://github.com/{5}/actions/runs/{6})しました！！！', inputs.failure_mention_on_discord, github.event.repository.name, github.event.repository.html_url, inputs.command, (inputs.environment && format(' ({0})', inputs.environment)) || '', github.repository, github.run_id)) }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
 
+      - if: ${{ always() }}
+        name: Remove the settings for GITHUB_TOKEN from Git
+        run: git config --local --remove-section "credential.$GITHUB_SERVER_URL" || true
       - if: ${{ always() }}
         name: Delete credential files
         run: |
