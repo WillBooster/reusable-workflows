@@ -57,7 +57,7 @@ function listPinnedCommitsOfChangedFiles() {
 
 /** Whether the base commit calls `test.yml`, which checks the origins as well. The change itself must not decide it. */
 function callsTestWorkflow(inRepository, base) {
-  const call = '^[^#]*uses:.*WillBooster/reusable-workflows/\\.github/workflows/test\\.yml@';
+  const call = '^[^#]*uses:.*WillBooster(Lab)?/reusable-workflows/\\.github/workflows/test\\.yml@';
   const grep = ['grep', '--quiet', '--ignore-case', '--extended-regexp', call, base, '--', '.github/workflows'];
   const { error, status, stderr } = runGit([...inRepository, ...grep], { env: jobTokenEnv() });
   if (error || status > 1) throw new Error(error?.message ?? stderr.trim());
