@@ -1,9 +1,14 @@
 name: Check action origins
-description: Warns when a workflow or action that a change touches uses a commit of a GitHub Action that is on no branch of the repository named in the workflow.
+description: Fails when a workflow or action that a change touches uses a commit of a GitHub Action that no branch or tag of the repository named in the workflow has.
 inputs:
   token:
     description: Reads the repository of the job
     default: ${{ github.token }}
+  unless_in_test_workflow:
+    description: '`true` to skip the check in a repository that calls the shared test.yml, which runs it as well'
+outputs:
+  foreign:
+    description: '`true` if there is such a commit'
 runs:
   using: node24
   main: index.cjs

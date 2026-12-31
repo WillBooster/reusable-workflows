@@ -67,6 +67,7 @@ jobs:
     # use only JavaScript actions, which run on the Node bundled with the runner.
     runs-on: ${{ toJSON(github.event.repository.private) == 'false' && 'ubuntu-latest' || fromJSON('["self-hosted", "small"]') }}
     outputs:
+      has_foreign_action: ${{ steps.action_origins.outputs.foreign }}
       should_skip: ${{ steps.changed_paths.outputs.should_skip || steps.skip_check.outputs.should_skip }}
     steps:
       - if: ${{ !inputs.no_skip }}
@@ -91,14 +92,16 @@ jobs:
           paths: ${{ inputs.paths }}
       # Not in the `test` job, which is skipped when only files outside `paths` change, such as workflows.
       - if: ${{ !cancelled() }}
+        id: action_origins
         name: Check the origins of changed GitHub Actions
+        # The `test` job fails for a foreign action, because only that job is a required check.
         continue-on-error: true
         timeout-minutes: 10
         uses: WillBooster/reusable-workflows/.github/actions/check-action-origins@main
   test:
     needs: pre
     # When `pre` fails, run the tests: a job skipped because of a failed dependency satisfies a required check.
-    if: ${{ !cancelled() && needs.pre.result != 'skipped' && (needs.pre.result == 'failure' || needs.pre.outputs.should_skip != 'true') }}
+    if: ${{ !cancelled() && needs.pre.result != 'skipped' && (needs.pre.result == 'failure' || needs.pre.outputs.should_skip != 'true' || needs.pre.outputs.has_foreign_action == 'true') }}
     runs-on: ${{ (inputs.runs_on && (toJSON(github.event.repository.private) == 'false' || (startsWith(inputs.runs_on, '[') && contains(fromJSON(inputs.runs_on), 'self-hosted'))) && fromJSON(inputs.runs_on)) || (toJSON(github.event.repository.private) == 'false' && 'ubuntu-latest') || fromJSON(format('["self-hosted", "{0}"]', inputs.ci_label)) }}
     env:
       FORCE_COLOR: 3
@@ -125,6 +128,11 @@ jobs:
       VERDACCIO_TOKEN: ''
       WB_ENV: ${{ inputs.environment || 'test' }}
     steps:
+      - if: ${{ needs.pre.outputs.has_foreign_action == 'true' }}
+        name: Reject actions from outside their repository
+        run: |
+          echo '::error::A changed workflow or action pins a commit that no branch or tag of its GitHub Action has. The `pre` job tells which one and how to fix it.'
+          exit 1
       - if: ${{ runner.environment == 'self-hosted' }}
         run: if [[ ! $(docker ps) ]]; then sudo reboot; fi
       # An API failure that made `pre` fail also fails this action, and the tests must still run then.
@@ -649,10 +657,11 @@ jobs:
           name: test-artifact-${{ runner.os }}-${{ job.check_run_id }}-${{ github.run_attempt }}
           path: ${{ inputs.artifact_path }}
 
-      - if: ${{ always() && env.HAS_REGISTRY_TOKEN == 'true' }}
+      # A job that only rejects an action started nothing, and other jobs may use the same machine.
+      - if: ${{ always() && env.HAS_REGISTRY_TOKEN == 'true' && needs.pre.outputs.has_foreign_action != 'true' }}
         name: Clean up the generated registry configs
         uses: WillBooster/reusable-workflows/.github/actions/cleanup-registry-configs@main
-      - if: ${{ always() }}
+      - if: ${{ always() && needs.pre.outputs.has_foreign_action != 'true' }}
         name: Clean up pyc files, docker and ports
         run: |
           : # pyc
