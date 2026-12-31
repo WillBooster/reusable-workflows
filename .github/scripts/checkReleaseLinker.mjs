@@ -82,7 +82,7 @@ async function checkLinker({ release, plugins, bunfig, expected }) {
     const installs = expected !== bunfig;
     assert.equal(runStep(installStep), installs ? 'installed: install --frozen-lockfile\n' : '');
     assert.deepEqual(
-      await fs.readdir(path.join(cwd, 'packages/a')),
+      (await fs.readdir(path.join(cwd, 'packages/a'))).toSorted(),
       installs ? ['package.json'] : ['node_modules', 'package.json']
     );
     assert.equal(await readBunfig(), expected);

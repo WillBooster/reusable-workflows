@@ -398,9 +398,12 @@ jobs:
           node -e '
             const fs = require("node:fs");
             const read = (path) => (fs.existsSync(path) ? JSON.parse(fs.readFileSync(path, "utf8")) : {});
-            const plugins = (read(".releaserc.json").plugins ?? []).map((plugin) => [plugin].flat()[0]);
+            const { release, scripts } = read("package.json");
+            // semantic-release publishes to npm unless a plugin list says otherwise.
+            const configured = (release ?? read(".releaserc.json")).plugins ?? ["@semantic-release/npm"];
+            const plugins = configured.map((plugin) => [plugin].flat()[0]);
             const usesNpm = plugins.includes("@semantic-release/npm") || plugins.includes("@willbooster/wb");
-            const reinstalls = /\bwb release\b|\bprepareNpmCompatibleRelease\b/.test(read("package.json").scripts?.release);
+            const reinstalls = /\bwb release\b|\bprepareNpmCompatibleRelease\b/.test(scripts?.release);
             if (!usesNpm || !reinstalls) process.exit();
             const bunfig = fs.readFileSync("bunfig.toml", "utf8");
             const hoisted = bunfig
