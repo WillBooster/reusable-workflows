@@ -80,10 +80,10 @@ for (const requestPath of fs
     process.exit(1);
   }
   if (reason) notInspected.push(reason);
-  else foreignPackages.push(...listForeignPackages(response));
+  if (response) foreignPackages.push(...listForeignPackages(response));
 }
-if (notInspected.length > 0) failAsNotInspected(notInspected.join('; '));
 if (foreignPackages.length > 0) warnAboutForeignPackages(foreignPackages);
+if (notInspected.length > 0) failAsNotInspected(notInspected.join('; '));
 
 function inspect(requestPath) {
   for (let resends = 0; ; resends += 1) {
