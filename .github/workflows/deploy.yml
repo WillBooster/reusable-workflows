@@ -611,32 +611,40 @@ jobs:
           set -euo pipefail
           : # One run can deploy several packages, and the names of their artifacts must differ.
           work_dir="$(mktemp -d "$RUNNER_TEMP/image-packages-XXXXXXXX")"
-          mkdir "$work_dir/image" "$work_dir/scan"
           export IMAGE_ID_FILE="$work_dir/image-id"
+          trap 'echo "::warning::The package list of the deployed image could not be made."' ERR
           bash "$RUNNER_TEMP/run-ci-setup.sh" deploy/image
           if [[ ! -s "$IMAGE_ID_FILE" ]]; then exit 0; fi
-          docker save --output "$work_dir/image/image.tar" "$(cat "$IMAGE_ID_FILE")"
+          : # Volumes, because Docker on a Mac runs in a virtual machine that does not see the folders of the runner: it
+          : # mounts an empty one instead and reports no error.
+          image_volume="$(docker volume create)"
+          scan_volume="$(docker volume create)"
           : # The runner follows commands in the output of a step, such as one that sets the file to upload, and the scanner
           : # could print one or put it into a file name. So the rest is printed without the characters of a command.
           exec 3>&1 > "$work_dir/log" 2>&1
-          trap 'rm -rf "$work_dir/image" "$work_dir/scan" || true; tr "#:" "  " < "$work_dir/log" >&3' EXIT
-          sandbox=(docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges
-            --user "$(id -u):$(id -g)" --volume "$work_dir/scan:/scan" --env TMPDIR=/scan)
+          trap 'echo "::warning::The package list of the deployed image could not be made." >&3' ERR
+          trap 'docker volume rm --force "$image_volume" "$scan_volume" || true; tr "#:" "  " < "$work_dir/log" >&3' EXIT
+          : # A new volume belongs to root, so the scanner runs as root, but without any of its privileges.
+          sandbox=(docker run --rm --interactive --read-only --cap-drop ALL --security-opt no-new-privileges
+            --user 0:0 --env TMPDIR=/scan)
           options=(--cache-dir /scan/cache --disable-telemetry --skip-version-check)
+          docker save "$(cat "$IMAGE_ID_FILE")" |
+            "${sandbox[@]}" --network none --volume "$image_volume:/image" --entrypoint sh "$SCANNER_IMAGE" \
+              -c 'cat > /image/image.tar'
           : # The scanner gets only the image: no network, no secrets and no Docker socket. The list comes from its output,
           : # because a file that the scanner creates could be a link to a file of the runner, which the upload would follow.
           scan() {
-            "${sandbox[@]}" --network none --volume "$work_dir/image:/image:ro" "$SCANNER_IMAGE" image "${options[@]}" \
-              --input /image/image.tar --format cyclonedx --skip-db-update --skip-java-db-update \
-              --offline-scan > "$work_dir/image-packages.cdx.json"
+            "${sandbox[@]}" --network none --volume "$scan_volume:/scan" --volume "$image_volume:/image:ro" \
+              "$SCANNER_IMAGE" image "${options[@]}" --input /image/image.tar --format cyclonedx --skip-db-update \
+              --skip-java-db-update --offline-scan < /dev/null > "$work_dir/image-packages.cdx.json"
           }
           : # Only an image with JAR files needs the large database that names them, and the scan fails without it.
           if ! scan; then
             : # The download has a network, so it must not find what the scan took from the image.
-            rm -rf "$work_dir/scan"
-            mkdir "$work_dir/scan"
-            "${sandbox[@]}" "$SCANNER_IMAGE" image "${options[@]}" --download-java-db-only \
-              --java-db-repository ghcr.io/aquasecurity/trivy-java-db:1
+            docker volume rm "$scan_volume"
+            scan_volume="$(docker volume create)"
+            "${sandbox[@]}" --volume "$scan_volume:/scan" "$SCANNER_IMAGE" image "${options[@]}" --download-java-db-only \
+              --java-db-repository ghcr.io/aquasecurity/trivy-java-db:1 < /dev/null
             scan
           fi
           {
