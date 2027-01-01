@@ -62,8 +62,8 @@ on:
         required: false
         type: string
       working_directory:
-        # Deploy target directory (e.g. packages/server for a monorepo Worker). The "common/ci-setup"
-        # and "deploy/ci-setup" hooks are looked up here first and in the repository root as a
+        # Deploy target directory (e.g. packages/server for a monorepo Worker). The "common/ci-setup",
+        # "deploy/ci-setup" and "deploy/image" hooks are looked up here first and in the repository root as a
         # fallback, and the deploy command runs here. Dependencies are still installed in the root.
         default: .
         required: false
@@ -636,14 +636,12 @@ jobs:
               --java-db-repository ghcr.io/aquasecurity/trivy-java-db:1
             scan
           fi
-          : # One run can deploy several packages, whose names may differ only in characters that are replaced.
-          target="$(tr -cs 'A-Za-z0-9\n' - <<< "$DEPLOY_TARGET")"
+          : # One run can deploy several packages, and artifact names must differ.
           {
             echo "file=$work_dir/image-packages.cdx.json"
-            echo "name=image-packages${target:+-$target}-$(openssl rand -hex 4)"
+            echo "name=image-packages-$(openssl rand -hex 4)"
           } >> "$GITHUB_OUTPUT"
         env:
-          DEPLOY_TARGET: ${{ inputs.working_directory != '.' && inputs.working_directory || '' }}${{ inputs.deploy_command && format(' {0}', inputs.deploy_command) || '' }}
           # v0.77.0. Older releases were compromised once (GHSA-69fq-xp46-6x23), so never refer to a tag.
           SCANNER_IMAGE: ghcr.io/aquasecurity/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
       - if: ${{ !cancelled() && steps.image-packages.outputs.file }}
