@@ -69,7 +69,6 @@ for (let index = 0; index < changedFiles.length; index += MaxFilesPerRequest) {
   );
 }
 
-const foreignPackages = [];
 const notInspected = [];
 for (const requestPath of fs
   .readdirSync(requestDir)
@@ -82,10 +81,9 @@ for (const requestPath of fs
     console.error(`pkg-preflight rejected dependency lockfile changes with verdict: ${verdict}`);
     process.exit(1);
   }
+  if (response) warnAboutForeignPackages(listForeignPackages(response));
   if (reason) notInspected.push(reason);
-  if (response) foreignPackages.push(...listForeignPackages(response));
 }
-if (foreignPackages.length > 0) warnAboutForeignPackages(foreignPackages);
 if (notInspected.length > 0) failAsNotInspected(notInspected.join('; '));
 
 function inspect(requestPath) {
@@ -111,6 +109,7 @@ function listForeignPackages(response) {
 }
 
 function warnAboutForeignPackages(packages) {
+  if (packages.length === 0) return;
   const lines = [
     // GitHub cuts off a long message, so the number comes first.
     `pkg-preflight cannot verify the source of ${packages.length} package(s). Check by hand all that the log of this step lists under "uninspected" with "unverified-source":`,
