@@ -633,11 +633,11 @@ jobs:
               --java-db-repository ghcr.io/aquasecurity/trivy-java-db:1
             scan
           fi
-          : # One run can deploy several packages.
+          : # One run can deploy several packages, whose names may differ only in characters that are replaced.
           target="$(tr -cs 'A-Za-z0-9\n' - <<< "$DEPLOY_TARGET")"
           {
             echo "file=$work_dir/image-packages.cdx.json"
-            echo "name=image-packages${target:+-$target}"
+            echo "name=image-packages${target:+-$target}-$(openssl rand -hex 4)"
           } >> "$GITHUB_OUTPUT"
         env:
           DEPLOY_TARGET: ${{ inputs.working_directory != '.' && inputs.working_directory || '' }}${{ inputs.deploy_command && format(' {0}', inputs.deploy_command) || '' }}
