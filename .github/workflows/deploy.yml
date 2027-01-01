@@ -612,7 +612,10 @@ jobs:
           work_dir="$RUNNER_TEMP/image-packages"
           rm -rf "$work_dir"
           mkdir -p "$work_dir/image" "$work_dir/scan"
-          trap 'rm -rf "$work_dir/image" "$work_dir/scan"' EXIT
+          : # The runner would follow commands in what the scanner prints, such as one that sets the file to upload.
+          token="$(openssl rand -hex 16)"
+          trap 'rm -rf "$work_dir/image" "$work_dir/scan"; echo "::$token::"' EXIT
+          echo "::stop-commands::$token"
           export IMAGE_ID_FILE="$work_dir/image-id"
           bash "$RUNNER_TEMP/run-ci-setup.sh" deploy/image
           if [[ ! -s "$IMAGE_ID_FILE" ]]; then exit 0; fi
