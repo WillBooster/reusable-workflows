@@ -456,6 +456,7 @@ jobs:
           VERDACCIO_TOKEN: ${{ secrets.VERDACCIO_TOKEN }}
 
       - name: Deploy
+        id: deploy
         uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4.0.0
         with:
           timeout_minutes: 60
@@ -484,6 +485,15 @@ jobs:
           # @willbooster-private/...`), which expand these tokens from the generated .npmrc.
           TAKUMI_GUARD_TOKEN: ${{ secrets.TAKUMI_GUARD_TOKEN }}
           VERDACCIO_TOKEN: ${{ secrets.VERDACCIO_TOKEN }}
+
+      # The agentic-workflows dashboard repeats a failed production deploy only on this notice. Without the file, which
+      # `wb deploy` writes, nothing is known, so nothing is reported.
+      - if: ${{ failure() && steps.deploy.outcome == 'failure' }}
+        name: Report a failed deploy that changed nothing
+        run: |
+          if [[ "$(cat "$RUNNER_TEMP/wb-deploy-state" 2> /dev/null)" == unchanged ]]; then
+            echo '::notice title=wb-deploy-unchanged::The deploy failed before it changed anything that is deployed.'
+          fi
 
       - if: ${{ inputs.health_check_path || inputs.health_check_version }}
         name: Check health of deployed server
