@@ -612,13 +612,14 @@ jobs:
           work_dir="$RUNNER_TEMP/image-packages"
           rm -rf "$work_dir"
           mkdir -p "$work_dir/image" "$work_dir/scan"
-          : # The runner follows commands in the output of a step, such as one that sets the file to upload.
-          trap 'rm -rf "$work_dir/image" "$work_dir/scan"; tr "#:" "  " < "$work_dir/scanner.log"' EXIT
-          touch "$work_dir/scanner.log"
           export IMAGE_ID_FILE="$work_dir/image-id"
           bash "$RUNNER_TEMP/run-ci-setup.sh" deploy/image
           if [[ ! -s "$IMAGE_ID_FILE" ]]; then exit 0; fi
           docker save --output "$work_dir/image/image.tar" "$(cat "$IMAGE_ID_FILE")"
+          : # The runner follows commands in the output of a step, such as one that sets the file to upload, and the scanner
+          : # could print one or put it into a file name. So the rest is printed without the characters of a command.
+          exec 3>&1 > "$work_dir/log" 2>&1
+          trap 'rm -rf "$work_dir/image" "$work_dir/scan"; tr "#:" "  " < "$work_dir/log" >&3' EXIT
           sandbox=(docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges
             --user "$(id -u):$(id -g)" --volume "$work_dir/scan:/scan" --env TMPDIR=/scan)
           options=(--cache-dir /scan/cache --disable-telemetry --skip-version-check)
@@ -627,7 +628,7 @@ jobs:
           scan() {
             "${sandbox[@]}" --network none --volume "$work_dir/image:/image:ro" "$SCANNER_IMAGE" image "${options[@]}" \
               --input /image/image.tar --format cyclonedx --skip-db-update --skip-java-db-update \
-              --offline-scan > "$work_dir/image-packages.cdx.json" 2>> "$work_dir/scanner.log"
+              --offline-scan > "$work_dir/image-packages.cdx.json"
           }
           : # Only an image with JAR files needs the large database that names them, and the scan fails without it.
           if ! scan; then
@@ -635,7 +636,7 @@ jobs:
             rm -rf "$work_dir/scan"
             mkdir "$work_dir/scan"
             "${sandbox[@]}" "$SCANNER_IMAGE" image "${options[@]}" --download-java-db-only \
-              --java-db-repository ghcr.io/aquasecurity/trivy-java-db:1 >> "$work_dir/scanner.log" 2>&1
+              --java-db-repository ghcr.io/aquasecurity/trivy-java-db:1
             scan
           fi
           : # One run can deploy several packages, and artifact names must differ.
