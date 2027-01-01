@@ -113,7 +113,9 @@ function inspect(requestPath) {
 }
 
 function report(response) {
-  const foreignPackages = JSON.parse(response).json.uninspected.filter(({ outcome }) => outcome === 'refuse');
+  const foreignPackages = JSON.parse(response).json.uninspected.filter(({ refusals }) =>
+    refusals.some(({ ruleId }) => ruleId === 'unverified-source')
+  );
   if (foreignPackages.length > 0) warnAboutForeignPackages(foreignPackages);
   console.log(response);
 }
@@ -121,7 +123,7 @@ function report(response) {
 function warnAboutForeignPackages(packages) {
   const lines = [
     // GitHub cuts off a long message, so the number comes first.
-    `pkg-preflight cannot verify the source of ${packages.length} package(s). Check by hand all that the log of this step lists under "uninspected" with the outcome "refuse":`,
+    `pkg-preflight cannot verify the source of ${packages.length} package(s). Check by hand all that the log of this step lists under "uninspected" with "unverified-source":`,
     ...packages.map((pkg) => `${pkg.name}@${pkg.version} in ${pkg.lockfilePath} from ${pkg.registry}`),
   ];
   // GitHub needs these escapes to show several lines, and they keep a name in a lockfile from adding a command.

@@ -59,7 +59,7 @@ esac`,
   curl: `for argument in "$@"; do [[ "$argument" != @* ]] || cp "\${argument#@}" sent.json; done
 while [[ $# -gt 0 && "$1" != --output ]]; do shift; done
 [[ -s responses && $# -gt 1 ]] || { [[ "$*" == *"--write-out %{http_code}"* ]] && printf "$HTTP_STATUS"; exit 22; }
-head -n 1 responses > "$2"
+head -n 1 responses | tr -d '\\n' > "$2"
 if [[ "$(wc -l < responses)" -gt 1 ]]; then sed 1d responses > rest; mv rest responses; fi`,
   sleep: ':',
 };
@@ -167,8 +167,8 @@ function toResponse(kind) {
     registry: 'https://git.example/foo.git',
   };
   const uninspected = [];
-  if (kind.endsWith('foreign')) uninspected.push({ ...source, isInHouse: false, outcome: 'refuse' });
-  if (kind === 'in-house') uninspected.push({ ...source, isInHouse: true, outcome: 'cannot-inspect' });
+  if (kind.endsWith('foreign')) uninspected.push({ ...source, refusals: [{ ruleId: 'unverified-source' }] });
+  if (kind === 'in-house') uninspected.push({ ...source, refusals: [] });
   return {
     json: {
       verdict,
