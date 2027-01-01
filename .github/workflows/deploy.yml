@@ -465,6 +465,8 @@ jobs:
             : # The retry action runs this via `bash -c` without -e, so without this a failing
             : # deploy/ci-setup or cd would fall through and deploy anyway, reporting success.
             set -euo pipefail
+            : # A later attempt must not keep what a failed one reported.
+            echo "system_packages=" >> "$GITHUB_OUTPUT"
             : # GCP_SA_KEY_JSON may be used in deploy/ci-setup
             bash "$RUNNER_TEMP/run-ci-setup.sh" deploy/ci-setup
             cd "$WORKING_DIRECTORY"
@@ -624,7 +626,7 @@ jobs:
             if [[ "$rebuilt_packages" == "$DEPLOYED_SYSTEM_PACKAGES" ]]; then
               name="$name-compared"
             else
-              echo "::warning::The image was built again with other system packages than the deployed one."
+              echo "::warning::The image that was built again is not proven to have the system packages of the deployed one."
             fi
           fi
           : # Volumes, because Docker on a Mac runs in a virtual machine that does not see the folders of the runner: it
