@@ -456,6 +456,7 @@ jobs:
           VERDACCIO_TOKEN: ${{ secrets.VERDACCIO_TOKEN }}
 
       - name: Deploy
+        id: deploy
         uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4.0.0
         with:
           timeout_minutes: 60
@@ -484,6 +485,15 @@ jobs:
           # @willbooster-private/...`), which expand these tokens from the generated .npmrc.
           TAKUMI_GUARD_TOKEN: ${{ secrets.TAKUMI_GUARD_TOKEN }}
           VERDACCIO_TOKEN: ${{ secrets.VERDACCIO_TOKEN }}
+
+      # `wb deploy` creates both files: one when it starts, and one right before its first change. The notice covers only
+      # what wb did: a deploy script may also change something by itself, so whoever repeats a deploy must know the script.
+      - if: ${{ failure() && steps.deploy.outcome == 'failure' }}
+        name: Report that wb deploy changed nothing
+        run: |
+          if [[ -e "$RUNNER_TEMP/wb-deploy-started" && ! -e "$RUNNER_TEMP/wb-deploy-changing" ]]; then
+            echo '::notice title=wb-deploy-unchanged::wb deploy ran and did not reach a change of what is deployed.'
+          fi
 
       - if: ${{ inputs.health_check_path || inputs.health_check_version }}
         name: Check health of deployed server
