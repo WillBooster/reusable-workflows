@@ -34,6 +34,12 @@ const cases = [
     1,
     /^pkg-preflight refused .* 400\.$/mu,
   ],
+  [
+    'a refused request with a reason',
+    { event: pullRequest, responses: [], httpStatus: 422, refusal: 'Cannot read bun.lock:\n::error::' },
+    1,
+    /^pkg-preflight refused .* 422: "Cannot read bun\.lock:\\n::error::"\.$/mu,
+  ],
   ['a base that is fetched on a retry', { event: pullRequest, responses: ['rejected'], fetchFailures: 2 }, 1, rejected],
   ['a pull request without its base', { event: pullRequest, responses: ['none'], fetchFailures: 99 }, 1, baseMissing],
   ['a push whose base disappeared', { event: push, responses: ['none'], fetchFailures: 99 }, 0],
@@ -51,7 +57,7 @@ const stubs = {
 esac`,
   curl: `for argument in "$@"; do [[ "$argument" != @* ]] || cp "\${argument#@}" sent.json; done
 while [[ $# -gt 0 && "$1" != --output ]]; do shift; done
-[[ -s responses && $# -gt 1 ]] || { [[ "$*" == *"--write-out %{http_code}"* ]] && printf "$HTTP_STATUS"; exit 22; }
+[[ -s responses && $# -gt 1 ]] || { printf '%s' "$REFUSAL" > "$2"; [[ "$*" == *"--write-out %{http_code}"* ]] && printf "$HTTP_STATUS"; exit 22; }
 head -n 1 responses > "$2"
 if [[ "$(wc -l < responses)" -gt 1 ]]; then sed 1d responses > rest; mv rest responses; fi`,
   sleep: ':',
@@ -112,6 +118,7 @@ async function runScript({
   fetchFailures = 0,
   files = { 'bun.lock': '{}' },
   httpStatus = 503,
+  refusal,
 }) {
   const cwd = await fs.mkdtemp(path.join(root, 'case-'));
   const bin = path.join(cwd, 'bin');
@@ -137,6 +144,7 @@ async function runScript({
       CHANGED_FILE: changed,
       FETCH_FAILURES: String(fetchFailures),
       HTTP_STATUS: String(httpStatus),
+      REFUSAL: refusal ? JSON.stringify({ json: { message: refusal } }) : '',
       GITHUB_EVENT_PATH: 'event.json',
       GITHUB_REPOSITORY: 'Owner/Repository',
       RUNNER_TEMP: cwd,
