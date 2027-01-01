@@ -551,19 +551,20 @@ jobs:
           set -euo pipefail
           work_dir="$RUNNER_TEMP/image-packages"
           rm -rf "$work_dir"
-          mkdir "$work_dir"
+          mkdir -p "$work_dir/image" "$work_dir/scan"
           export IMAGE_ID_FILE="$work_dir/image-id"
           bash "$RUNNER_TEMP/run-ci-setup.sh" deploy/image
           if [[ ! -s "$IMAGE_ID_FILE" ]]; then exit 0; fi
-          docker save --output "$work_dir/image.tar" "$(cat "$IMAGE_ID_FILE")"
+          docker save --output "$work_dir/image/image.tar" "$(cat "$IMAGE_ID_FILE")"
           : # The scanner gets only the image: no network, no secrets and no Docker socket.
           docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
-            --user "$(id -u):$(id -g)" --env TMPDIR=/work --volume "$work_dir:/work" "$SCANNER_IMAGE" \
-            image --input /work/image.tar --format cyclonedx --output /work/image-packages.cdx.json \
-            --cache-dir /work/cache --skip-db-update --skip-java-db-update --offline-scan \
+            --user "$(id -u):$(id -g)" --volume "$work_dir/image:/image:ro" \
+            --volume "$work_dir/scan:/scan" --env TMPDIR=/scan "$SCANNER_IMAGE" \
+            image --input /image/image.tar --format cyclonedx --output /scan/image-packages.cdx.json \
+            --cache-dir /scan/cache --skip-db-update --skip-java-db-update --offline-scan \
             --disable-telemetry --skip-version-check
-          rm -rf "$work_dir/image.tar" "$work_dir/cache"
-          echo "file=$work_dir/image-packages.cdx.json" >> "$GITHUB_OUTPUT"
+          rm -rf "$work_dir/image" "$work_dir/scan/cache"
+          echo "file=$work_dir/scan/image-packages.cdx.json" >> "$GITHUB_OUTPUT"
         env:
           # v0.77.0. Older releases were compromised once (GHSA-69fq-xp46-6x23), so never refer to a tag.
           SCANNER_IMAGE: ghcr.io/aquasecurity/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
