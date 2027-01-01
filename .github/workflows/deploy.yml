@@ -612,10 +612,9 @@ jobs:
           work_dir="$RUNNER_TEMP/image-packages"
           rm -rf "$work_dir"
           mkdir -p "$work_dir/image" "$work_dir/scan"
-          : # The runner would follow commands in what the scanner prints, such as one that sets the file to upload.
-          token="$(openssl rand -hex 16)"
-          trap 'rm -rf "$work_dir/image" "$work_dir/scan"; echo "::$token::"' EXIT
-          echo "::stop-commands::$token"
+          : # The runner follows commands in the output of a step, such as one that sets the file to upload.
+          trap 'rm -rf "$work_dir/image" "$work_dir/scan"; tr "#:" "  " < "$work_dir/scanner.log"' EXIT
+          touch "$work_dir/scanner.log"
           export IMAGE_ID_FILE="$work_dir/image-id"
           bash "$RUNNER_TEMP/run-ci-setup.sh" deploy/image
           if [[ ! -s "$IMAGE_ID_FILE" ]]; then exit 0; fi
@@ -628,7 +627,7 @@ jobs:
           scan() {
             "${sandbox[@]}" --network none --volume "$work_dir/image:/image:ro" "$SCANNER_IMAGE" image "${options[@]}" \
               --input /image/image.tar --format cyclonedx --skip-db-update --skip-java-db-update \
-              --offline-scan > "$work_dir/image-packages.cdx.json"
+              --offline-scan > "$work_dir/image-packages.cdx.json" 2>> "$work_dir/scanner.log"
           }
           : # Only an image with JAR files needs the large database that names them, and the scan fails without it.
           if ! scan; then
@@ -636,7 +635,7 @@ jobs:
             rm -rf "$work_dir/scan"
             mkdir "$work_dir/scan"
             "${sandbox[@]}" "$SCANNER_IMAGE" image "${options[@]}" --download-java-db-only \
-              --java-db-repository ghcr.io/aquasecurity/trivy-java-db:1
+              --java-db-repository ghcr.io/aquasecurity/trivy-java-db:1 >> "$work_dir/scanner.log" 2>&1
             scan
           fi
           : # One run can deploy several packages, and artifact names must differ.
