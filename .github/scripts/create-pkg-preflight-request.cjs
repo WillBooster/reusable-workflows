@@ -30,10 +30,7 @@ if (!base || /^0+$/u.test(base)) process.exit(0);
 const baseFetchError = fetchBase(base);
 if (baseFetchError) {
   // A force push can make the previous head of a branch disappear, so only a pull request must have its base.
-  if (event?.pull_request) {
-    reportNotInspected(`the base commit could not be fetched: ${baseFetchError.message}`);
-    process.exit(1);
-  }
+  if (event?.pull_request) failAsNotInspected(`the base commit could not be fetched: ${baseFetchError.message}`);
   console.log('::warning::Skipped the pkg-preflight inspection, because the base commit could not be fetched.');
   process.exit(0);
 }
@@ -69,55 +66,45 @@ for (let index = 0; index < changedFiles.length; index += MaxFilesPerRequest) {
   );
 }
 
+const foreignPackages = [];
 const notInspected = [];
-let refusal;
 for (const requestPath of fs
   .readdirSync(requestDir)
   .sort()
   .map((fileName) => path.join(requestDir, fileName))) {
-  const result = inspect(requestPath);
-  if (result.response) report(result.response);
+  const { reason, response, verdict } = inspect(requestPath);
+  if (response) console.log(response);
 
-  refusal = result.refusal;
-  if (refusal) break;
-  if (result.reason) notInspected.push(result.reason);
+  if (verdict === 'fail') {
+    console.error(`pkg-preflight rejected dependency lockfile changes with verdict: ${verdict}`);
+    process.exit(1);
+  }
+  if (reason) notInspected.push(reason);
+  else foreignPackages.push(...listForeignPackages(response));
 }
-// Not `process.exit`, which can discard output that a pipe has not taken yet.
-if (refusal) {
-  console.error(refusal);
-  process.exitCode = 1;
-} else if (notInspected.length > 0) {
-  reportNotInspected(notInspected.join('; '));
-  process.exitCode = 1;
-}
+if (notInspected.length > 0) failAsNotInspected(notInspected.join('; '));
+if (foreignPackages.length > 0) warnAboutForeignPackages(foreignPackages);
 
 function inspect(requestPath) {
-  let response;
   for (let resends = 0; ; resends += 1) {
-    const result = postRequest(requestPath);
-    if (result.response === undefined) return { ...result, response };
-    response = result.response;
+    const { error, response } = postRequest(requestPath);
+    if (error) return { reason: `the request failed: ${error.message}` };
     const { inspections, verdict } = JSON.parse(response).json;
     const failures = inspections
       .filter((inspection) => inspection.failureKind === 'transient')
       .map((inspection) => `${inspection.package.name}@${inspection.package.target.version}`);
-    if (verdict === 'fail') {
-      return { refusal: 'pkg-preflight rejected dependency lockfile changes with verdict: fail', response };
-    }
-    if (failures.length === 0) return { response };
+    if (verdict === 'fail' || failures.length === 0) return { response, verdict };
     if (resends >= TransientFailureResends) {
-      return { reason: `the inspection of ${failures.join(', ')} kept failing`, response };
+      return { reason: `the inspection of ${failures.join(', ')} kept failing`, response, verdict };
     }
     sleep(TransientFailureResendDelaySeconds);
   }
 }
 
-function report(response) {
-  const foreignPackages = JSON.parse(response).json.uninspected.filter(({ refusals }) =>
+function listForeignPackages(response) {
+  return JSON.parse(response).json.uninspected.filter(({ refusals }) =>
     refusals.some(({ ruleId }) => ruleId === 'unverified-source')
   );
-  if (foreignPackages.length > 0) warnAboutForeignPackages(foreignPackages);
-  console.log(response);
 }
 
 function warnAboutForeignPackages(packages) {
@@ -132,8 +119,9 @@ function warnAboutForeignPackages(packages) {
 }
 
 // Automation outside this repository recognizes this message and reruns the job instead of repairing the change.
-function reportNotInspected(reason) {
+function failAsNotInspected(reason) {
   console.error(`pkg-preflight did not inspect dependency lockfile changes; rerun this job: ${reason}`);
+  process.exit(1);
 }
 
 function fetchBase(base) {
@@ -340,9 +328,10 @@ function postRequest(requestPath) {
   } catch (error) {
     // Repeating a request that the service refuses, such as one with a too large lockfile, cannot succeed.
     if (/^4(?!08|29)\d\d$/u.test(error.stdout)) {
-      return { refusal: `pkg-preflight refused the request with HTTP status ${error.stdout}.` };
+      console.error(`pkg-preflight refused the request with HTTP status ${error.stdout}.`);
+      process.exit(1);
     }
-    return { reason: `the request failed: ${error.message}` };
+    return { error };
   }
   return { response: fs.readFileSync(responsePath, 'utf8') };
 }

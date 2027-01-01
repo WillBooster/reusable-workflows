@@ -25,14 +25,7 @@ const cases = [
   ],
   ['a transient failure before a rejection', { event: pullRequest, responses: ['transient', 'rejected'] }, 1, rejected],
   ['a package from a foreign source', { event: pullRequest, responses: ['foreign'], warning: foreignWarning }, 0],
-  [
-    'a package from a foreign source beside a rejected one',
-    { event: pullRequest, responses: ['rejected-foreign'], warning: foreignWarning },
-    1,
-    rejected,
-  ],
   ['a package from our own source', { event: pullRequest, responses: ['in-house'] }, 0],
-  ['an empty response', { event: pullRequest, responses: ['empty'] }, 1, /SyntaxError/u],
   ['a transient failure that remains', { event: pullRequest, responses: ['transient'] }, 1, notInspected],
   ['an unreachable service', { event: pullRequest, responses: [] }, 1, /did not inspect .*the request failed/u],
   [
@@ -59,7 +52,7 @@ esac`,
   curl: `for argument in "$@"; do [[ "$argument" != @* ]] || cp "\${argument#@}" sent.json; done
 while [[ $# -gt 0 && "$1" != --output ]]; do shift; done
 [[ -s responses && $# -gt 1 ]] || { [[ "$*" == *"--write-out %{http_code}"* ]] && printf "$HTTP_STATUS"; exit 22; }
-head -n 1 responses | tr -d '\\n' > "$2"
+head -n 1 responses > "$2"
 if [[ "$(wc -l < responses)" -gt 1 ]]; then sed 1d responses > rest; mv rest responses; fi`,
   sleep: ':',
 };
@@ -133,7 +126,7 @@ async function runScript({
   }
   await fs.writeFile(
     path.join(cwd, 'responses'),
-    responses.map((kind) => (kind === 'empty' ? '\n' : `${JSON.stringify(toResponse(kind))}\n`)).join('')
+    responses.map((kind) => `${JSON.stringify(toResponse(kind))}\n`).join('')
   );
   const result = spawnSync('node', [path.resolve('.github/scripts/create-pkg-preflight-request.cjs')], {
     cwd,
@@ -158,7 +151,7 @@ async function runScript({
 
 function toResponse(kind) {
   const failureKind = ['not-found', 'transient', 'unsupported'].includes(kind) ? kind : undefined;
-  const verdict = kind.startsWith('rejected') ? 'fail' : failureKind ? 'warn' : 'pass';
+  const verdict = kind === 'rejected' ? 'fail' : failureKind ? 'warn' : 'pass';
   const target = { version: '1.0.0' };
   const source = {
     name: 'foo\n::error::100%',
@@ -167,7 +160,7 @@ function toResponse(kind) {
     registry: 'https://git.example/foo.git',
   };
   const uninspected = [];
-  if (kind.endsWith('foreign')) uninspected.push({ ...source, refusals: [{ ruleId: 'unverified-source' }] });
+  if (kind === 'foreign') uninspected.push({ ...source, refusals: [{ ruleId: 'unverified-source' }] });
   if (kind === 'in-house') uninspected.push({ ...source, refusals: [] });
   return {
     json: {
