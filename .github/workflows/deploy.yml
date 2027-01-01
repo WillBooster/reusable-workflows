@@ -629,6 +629,9 @@ jobs:
           }
           : # Only an image with JAR files needs the large database that names them, and the scan fails without it.
           if ! scan; then
+            : # The download has a network, so it must not find what the scan took from the image.
+            rm -rf "$work_dir/scan"
+            mkdir "$work_dir/scan"
             "${sandbox[@]}" "$SCANNER_IMAGE" image "${options[@]}" --download-java-db-only \
               --java-db-repository ghcr.io/aquasecurity/trivy-java-db:1
             scan
