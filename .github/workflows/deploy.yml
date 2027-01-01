@@ -486,13 +486,13 @@ jobs:
           TAKUMI_GUARD_TOKEN: ${{ secrets.TAKUMI_GUARD_TOKEN }}
           VERDACCIO_TOKEN: ${{ secrets.VERDACCIO_TOKEN }}
 
-      # The agentic-workflows dashboard repeats a failed production deploy only on this notice. `wb deploy` creates both
-      # files: one when it starts, and one right before its first change. Without the first, nothing is known.
+      # `wb deploy` creates both files: one when it starts, and one right before its first change. The notice covers only
+      # what wb did: a deploy script may also change something by itself, so whoever repeats a deploy must know the script.
       - if: ${{ failure() && steps.deploy.outcome == 'failure' }}
-        name: Report a failed deploy that changed nothing
+        name: Report that wb deploy changed nothing
         run: |
           if [[ -e "$RUNNER_TEMP/wb-deploy-started" && ! -e "$RUNNER_TEMP/wb-deploy-changing" ]]; then
-            echo '::notice title=wb-deploy-unchanged::The deploy failed before it changed anything that is deployed.'
+            echo '::notice title=wb-deploy-unchanged::wb deploy failed before it changed anything that is deployed.'
           fi
 
       - if: ${{ inputs.health_check_path || inputs.health_check_version }}
