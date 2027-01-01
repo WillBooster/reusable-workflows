@@ -95,7 +95,7 @@ function inspect(requestPath) {
   let response;
   for (let resends = 0; ; resends += 1) {
     const result = postRequest(requestPath);
-    if (!result.response) return { ...result, response };
+    if (result.response === undefined) return { ...result, response };
     response = result.response;
     const { inspections, verdict } = JSON.parse(response).json;
     const failures = inspections

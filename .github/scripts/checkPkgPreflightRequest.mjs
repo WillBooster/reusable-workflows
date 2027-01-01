@@ -32,6 +32,7 @@ const cases = [
     rejected,
   ],
   ['a package from our own source', { event: pullRequest, responses: ['in-house'] }, 0],
+  ['an empty response', { event: pullRequest, responses: ['empty'] }, 1, /SyntaxError/u],
   ['a transient failure that remains', { event: pullRequest, responses: ['transient'] }, 1, notInspected],
   ['an unreachable service', { event: pullRequest, responses: [] }, 1, /did not inspect .*the request failed/u],
   [
@@ -132,7 +133,7 @@ async function runScript({
   }
   await fs.writeFile(
     path.join(cwd, 'responses'),
-    responses.map((kind) => `${JSON.stringify(toResponse(kind))}\n`).join('')
+    responses.map((kind) => (kind === 'empty' ? '\n' : `${JSON.stringify(toResponse(kind))}\n`)).join('')
   );
   const result = spawnSync('node', [path.resolve('.github/scripts/create-pkg-preflight-request.cjs')], {
     cwd,
