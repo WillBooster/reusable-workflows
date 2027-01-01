@@ -30,7 +30,10 @@ if (!base || /^0+$/u.test(base)) process.exit(0);
 const baseFetchError = fetchBase(base);
 if (baseFetchError) {
   // A force push can make the previous head of a branch disappear, so only a pull request must have its base.
-  if (event?.pull_request) failAsNotInspected(`the base commit could not be fetched: ${baseFetchError.message}`);
+  if (event?.pull_request) {
+    reportNotInspected(`the base commit could not be fetched: ${baseFetchError.message}`);
+    process.exit(1);
+  }
   console.log('::warning::Skipped the pkg-preflight inspection, because the base commit could not be fetched.');
   process.exit(0);
 }
@@ -67,40 +70,49 @@ for (let index = 0; index < changedFiles.length; index += MaxFilesPerRequest) {
 }
 
 const notInspected = [];
+let isRejected = false;
 for (const requestPath of fs
   .readdirSync(requestDir)
   .sort()
   .map((fileName) => path.join(requestDir, fileName))) {
-  const { foreignPackages, reason, response, verdict } = inspect(requestPath);
-  // Before the response, which can fill the pipe so that `process.exit` discards what follows.
-  if (foreignPackages.length > 0) warnAboutForeignPackages(foreignPackages);
-  if (response) console.log(response);
+  const { reason, response, verdict } = inspect(requestPath);
+  if (response) report(response);
 
-  if (verdict === 'fail') {
-    console.error(`pkg-preflight rejected dependency lockfile changes with verdict: ${verdict}`);
-    process.exit(1);
-  }
+  isRejected = verdict === 'fail';
+  if (isRejected) break;
   if (reason) notInspected.push(reason);
 }
-if (notInspected.length > 0) failAsNotInspected(notInspected.join('; '));
+// Not `process.exit`, which can discard output that a pipe has not taken yet.
+if (isRejected) {
+  console.error('pkg-preflight rejected dependency lockfile changes with verdict: fail');
+  process.exitCode = 1;
+} else if (notInspected.length > 0) {
+  reportNotInspected(notInspected.join('; '));
+  process.exitCode = 1;
+}
 
 function inspect(requestPath) {
-  let foreignPackages = [];
+  let response;
   for (let resends = 0; ; resends += 1) {
-    const { error, response } = postRequest(requestPath);
-    if (error) return { foreignPackages, reason: `the request failed: ${error.message}` };
-    const { inspections, uninspected, verdict } = JSON.parse(response).json;
-    foreignPackages = uninspected.filter(({ outcome }) => outcome === 'refuse');
+    const result = postRequest(requestPath);
+    if (result.error) return { reason: `the request failed: ${result.error.message}`, response };
+    response = result.response;
+    const { inspections, verdict } = JSON.parse(response).json;
     const failures = inspections
       .filter((inspection) => inspection.failureKind === 'transient')
       .map((inspection) => `${inspection.package.name}@${inspection.package.target.version}`);
-    if (verdict === 'fail' || failures.length === 0) return { foreignPackages, response, verdict };
+    if (verdict === 'fail' || failures.length === 0) return { response, verdict };
     if (resends >= TransientFailureResends) {
-      const reason = `the inspection of ${failures.join(', ')} kept failing`;
-      return { foreignPackages, reason, response, verdict };
+      return { reason: `the inspection of ${failures.join(', ')} kept failing`, response, verdict };
     }
     sleep(TransientFailureResendDelaySeconds);
   }
+}
+
+function report(response) {
+  const foreignPackages = JSON.parse(response).json.uninspected.filter(({ outcome }) => outcome === 'refuse');
+  if (foreignPackages.length > 0) warnAboutForeignPackages(foreignPackages);
+  console.log(response);
 }
 
 function warnAboutForeignPackages(packages) {
@@ -115,9 +127,8 @@ function warnAboutForeignPackages(packages) {
 }
 
 // Automation outside this repository recognizes this message and reruns the job instead of repairing the change.
-function failAsNotInspected(reason) {
+function reportNotInspected(reason) {
   console.error(`pkg-preflight did not inspect dependency lockfile changes; rerun this job: ${reason}`);
-  process.exit(1);
 }
 
 function fetchBase(base) {
