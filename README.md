@@ -14,12 +14,12 @@ Public callers default to `ubuntu-latest` and may override `runs_on`. Unknown vi
 
 ## Package list of the deployed image
 
-After a production deployment, `deploy.yml` lists the packages of the deployed container image (operating system and language packages) as CycloneDX and keeps it for 90 days as the run's artifact `image-packages`. A caller takes part by declaring the package script `deploy/image`, which writes the ID of the image to the file named by `$IMAGE_ID_FILE`:
+After a production deployment, `deploy.yml` lists the packages of the deployed container image (operating system and language packages) as CycloneDX and keeps it for 90 days as the run's artifact `image-packages`, followed by `-` and the values of `working_directory` and `deploy_command` if the caller sets them. A caller takes part by declaring the package script `deploy/image`, which writes the ID of the image to the file named by `$IMAGE_ID_FILE`:
 
 - an image built by the deploy script: `docker image inspect --format '{{.Id}}' "$IMAGE_TAG" > "$IMAGE_ID_FILE"`
-- an image built by the hosting platform: build it again with `docker build --iidfile "$IMAGE_ID_FILE" …`. Declare `ARG WB_VERSION` before the steps that install operating system packages, so that neither side takes them from an older cached layer.
+- an image built by the hosting platform: build it again with `docker build --iidfile "$IMAGE_ID_FILE" …`. Such a list shows an equivalent image built minutes later, not the deployed one itself. Pin every base image by digest and declare `ARG WB_VERSION` before the steps that install operating system packages, so that neither side takes them from an older cached layer.
 
-The script gets no secrets. Without the script, or if listing fails, the deployment still succeeds and has no artifact.
+The workflow passes no secrets to the script, but the script runs in the deploy job and can use credentials that earlier steps left there, like the other hooks. Only the scanner is isolated. Without the script, or if listing fails, the deployment still succeeds and has no artifact.
 
 ## Secrets contract for callers
 

@@ -541,8 +541,9 @@ jobs:
           CHECKS_VERSION: ${{ inputs.health_check_version }}
 
       # The "deploy/image" hook writes the ID of the deployed image to $IMAGE_ID_FILE, and builds the image again if the
-      # platform built it. The deployment has already succeeded, so a missing list must not fail it.
-      - if: ${{ inputs.environment == 'production' }}
+      # platform built it. The deployment has already succeeded, so a missing list must not fail it, and what it shipped is
+      # live even if the health check fails.
+      - if: ${{ !cancelled() && steps.deploy.outcome == 'success' && inputs.environment == 'production' }}
         id: image-packages
         name: List the packages of the deployed image
         continue-on-error: true
@@ -556,24 +557,37 @@ jobs:
           bash "$RUNNER_TEMP/run-ci-setup.sh" deploy/image
           if [[ ! -s "$IMAGE_ID_FILE" ]]; then exit 0; fi
           docker save --output "$work_dir/image/image.tar" "$(cat "$IMAGE_ID_FILE")"
+          sandbox=(docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges
+            --user "$(id -u):$(id -g)" --volume "$work_dir/scan:/scan" --env TMPDIR=/scan)
+          options=(--cache-dir /scan/cache --disable-telemetry --skip-version-check)
           : # The scanner gets only the image: no network, no secrets and no Docker socket.
-          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
-            --user "$(id -u):$(id -g)" --volume "$work_dir/image:/image:ro" \
-            --volume "$work_dir/scan:/scan" --env TMPDIR=/scan "$SCANNER_IMAGE" \
-            image --input /image/image.tar --format cyclonedx --output /scan/image-packages.cdx.json \
-            --cache-dir /scan/cache --skip-db-update --skip-java-db-update --offline-scan \
-            --disable-telemetry --skip-version-check
+          scan() {
+            "${sandbox[@]}" --network none --volume "$work_dir/image:/image:ro" "$SCANNER_IMAGE" image "${options[@]}" \
+              --input /image/image.tar --format cyclonedx --output /scan/image-packages.cdx.json \
+              --skip-db-update --skip-java-db-update --offline-scan
+          }
+          : # Only an image with JAR files needs the large database that names them, and the scan fails without it.
+          if ! scan; then
+            "${sandbox[@]}" "$SCANNER_IMAGE" image "${options[@]}" --download-java-db-only
+            scan
+          fi
           rm -rf "$work_dir/image" "$work_dir/scan/cache"
-          echo "file=$work_dir/scan/image-packages.cdx.json" >> "$GITHUB_OUTPUT"
+          : # One run can deploy several packages.
+          target="$(tr -cs 'A-Za-z0-9\n' - <<< "$DEPLOY_TARGET")"
+          {
+            echo "file=$work_dir/scan/image-packages.cdx.json"
+            echo "name=image-packages${target:+-$target}"
+          } >> "$GITHUB_OUTPUT"
         env:
+          DEPLOY_TARGET: ${{ inputs.working_directory != '.' && inputs.working_directory || '' }}${{ inputs.deploy_command && format(' {0}', inputs.deploy_command) || '' }}
           # v0.77.0. Older releases were compromised once (GHSA-69fq-xp46-6x23), so never refer to a tag.
           SCANNER_IMAGE: ghcr.io/aquasecurity/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
-      - if: ${{ steps.image-packages.outputs.file }}
+      - if: ${{ !cancelled() && steps.image-packages.outputs.file }}
         name: Keep the package list of the deployed image
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: image-packages
+          name: ${{ steps.image-packages.outputs.name }}
           path: ${{ steps.image-packages.outputs.file }}
           if-no-files-found: error
           retention-days: 90
