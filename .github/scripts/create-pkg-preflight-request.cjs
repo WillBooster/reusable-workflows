@@ -30,10 +30,7 @@ if (!base || /^0+$/u.test(base)) process.exit(0);
 const baseFetchError = fetchBase(base);
 if (baseFetchError) {
   // A force push can make the previous head of a branch disappear, so only a pull request must have its base.
-  if (event?.pull_request) {
-    failAsNotInspected(`the base commit could not be fetched: ${baseFetchError.message}`);
-    process.exit();
-  }
+  if (event?.pull_request) failAsNotInspected(`the base commit could not be fetched: ${baseFetchError.message}`);
   console.log('::warning::Skipped the pkg-preflight inspection, because the base commit could not be fetched.');
   process.exit(0);
 }
@@ -123,8 +120,7 @@ function warnAboutForeignPackages(packages) {
 // Automation outside this repository recognizes this message and reruns the job instead of repairing the change.
 function failAsNotInspected(reason) {
   console.error(`pkg-preflight did not inspect dependency lockfile changes; rerun this job: ${reason}`);
-  // `process.exit()` would drop what a pipe has not taken of the responses and the warning.
-  process.exitCode = 1;
+  process.exit(1);
 }
 
 function fetchBase(base) {
