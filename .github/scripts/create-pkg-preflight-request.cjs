@@ -78,6 +78,7 @@ for (const requestPath of fs
     console.error(`pkg-preflight rejected dependency lockfile changes with verdict: ${verdict}`);
     process.exit(1);
   }
+  if (response) warnAboutForeignPackages(listForeignPackages(response));
   if (reason) notInspected.push(reason);
 }
 if (notInspected.length > 0) failAsNotInspected(notInspected.join('; '));
@@ -96,6 +97,24 @@ function inspect(requestPath) {
     }
     sleep(TransientFailureResendDelaySeconds);
   }
+}
+
+function listForeignPackages(response) {
+  return JSON.parse(response).json.uninspected.filter(({ refusals }) =>
+    refusals.some(({ ruleId }) => ruleId === 'unverified-source')
+  );
+}
+
+function warnAboutForeignPackages(packages) {
+  if (packages.length === 0) return;
+  const lines = [
+    // GitHub cuts off a long message, so the number comes first.
+    `pkg-preflight cannot verify the source of ${packages.length} package(s). Check by hand all that the log of this step lists under "uninspected" with "unverified-source":`,
+    ...packages.map((pkg) => `${pkg.name}@${pkg.version} in ${pkg.lockfilePath} from ${pkg.registry}`),
+  ];
+  // GitHub needs these escapes to show several lines, and they keep a name in a lockfile from adding a command.
+  const message = lines.join('\n').replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
+  console.log(`::warning::${message}`);
 }
 
 // Automation outside this repository recognizes this message and reruns the job instead of repairing the change.
