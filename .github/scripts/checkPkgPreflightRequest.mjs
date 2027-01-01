@@ -53,11 +53,11 @@ const cases = [
       httpStatus: 400,
       refusal: {
         message: 'Input validation failed',
-        data: { issues: [{ path: ['files', 0, 'uvSettings', 'after'], message: 'Too big' }] },
+        data: { issues: [{ path: ['files', 0, 'after'], message: 'Too big' }] },
       },
     },
     1,
-    /^pkg-preflight refused .* 400: "Input validation failed; bun\.lock uvSettings after: Too big"\.$/mu,
+    /^pkg-preflight refused .* 400: "Input validation failed; bun\.lock after: Too big"\.$/mu,
   ],
   ['a base that is fetched on a retry', { event: pullRequest, responses: ['rejected'], fetchFailures: 2 }, 1, rejected],
   ['a pull request without its base', { event: pullRequest, responses: ['none'], fetchFailures: 99 }, 1, baseMissing],
