@@ -56,6 +56,7 @@ const stubs = {
     echo "$2" ;;
 esac`,
   curl: `for argument in "$@"; do [[ "$argument" != @* ]] || cp "\${argument#@}" sent.json; done
+[[ " $* " == *" --fail-with-body "* ]] || REFUSAL=
 while [[ $# -gt 0 && "$1" != --output ]]; do shift; done
 [[ -s responses && $# -gt 1 ]] || { printf '%s' "$REFUSAL" > "$2"; [[ "$*" == *"--write-out %{http_code}"* ]] && printf "$HTTP_STATUS"; exit 22; }
 head -n 1 responses > "$2"
