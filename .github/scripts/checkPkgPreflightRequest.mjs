@@ -9,6 +9,7 @@ const push = { before: 'base' };
 const rejected = /^pkg-preflight rejected dependency lockfile changes with verdict: fail$/mu;
 const notInspected = /^pkg-preflight did not inspect dependency lockfile changes; rerun this job: .*foo@1\.0\.0/mu;
 const baseMissing = /^pkg-preflight did not inspect dependency lockfile changes; rerun this job: the base commit/mu;
+const foreignWarning = /^::warning::.*:%0Afoo%0A::error::100%25 in bun\.lock from https:\/\/git\.example\/foo\.git$/mu;
 
 // `responses` holds the failure kind of each response in order; the last one repeats.
 const cases = [
@@ -22,6 +23,8 @@ const cases = [
     0,
   ],
   ['a transient failure before a rejection', { event: pullRequest, responses: ['transient', 'rejected'] }, 1, rejected],
+  ['a package from a foreign source', { event: pullRequest, responses: ['foreign'], warning: foreignWarning }, 0],
+  ['a package from our own source', { event: pullRequest, responses: ['in-house'] }, 0],
   ['a transient failure that remains', { event: pullRequest, responses: ['transient'] }, 1, notInspected],
   ['an unreachable service', { event: pullRequest, responses: [] }, 1, /did not inspect .*the request failed/u],
   [
@@ -61,7 +64,8 @@ try {
     assert.equal(result.status, status, `${name}: ${result.stderr}`);
     if (message) assert.match(result.stderr, message, name);
     else assert.equal(result.stderr, '', name);
-    assert.equal(result.stdout.includes('::warning::'), input.event === push, name);
+    if (input.warning) assert.match(result.stdout, input.warning, name);
+    else assert.equal(result.stdout.includes('::warning::'), input.event === push, name);
   }
   const files = { 'app/uv.lock': 'version = 1' };
   const repositorySha256 = createHash('sha256').update('owner/repository').digest('hex');
@@ -145,8 +149,22 @@ async function runScript({
 }
 
 function toResponse(kind) {
-  const failureKind = kind === 'none' || kind === 'rejected' ? undefined : kind;
+  const failureKind = ['not-found', 'transient', 'unsupported'].includes(kind) ? kind : undefined;
   const verdict = kind === 'rejected' ? 'fail' : failureKind ? 'warn' : 'pass';
   const target = { version: '1.0.0' };
-  return { json: { verdict, inspections: [{ verdict, failureKind, package: { name: 'foo', target } }] } };
+  const source = { name: 'foo\n::error::100%', lockfilePath: 'bun.lock', registry: 'https://git.example/foo.git' };
+  const uninspected = {
+    foreign: [{ ...source, isInHouse: false, outcome: 'refuse' }],
+    'in-house': [
+      { ...source, isInHouse: true, outcome: 'refuse' },
+      { ...source, isInHouse: false, outcome: 'cannot-inspect' },
+    ],
+  }[kind];
+  return {
+    json: {
+      verdict,
+      uninspected: uninspected ?? [],
+      inspections: [{ verdict, failureKind, package: { name: 'foo', target } }],
+    },
+  };
 }

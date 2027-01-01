@@ -66,13 +66,15 @@ for (let index = 0; index < changedFiles.length; index += MaxFilesPerRequest) {
   );
 }
 
+const foreignPackages = [];
 const notInspected = [];
 for (const requestPath of fs
   .readdirSync(requestDir)
   .sort()
   .map((fileName) => path.join(requestDir, fileName))) {
-  const { reason, response, verdict } = inspect(requestPath);
+  const { reason, response, uninspected = [], verdict } = inspect(requestPath);
   if (response) console.log(response);
+  foreignPackages.push(...uninspected.filter((pkg) => pkg.outcome === 'refuse' && !pkg.isInHouse));
 
   if (verdict === 'fail') {
     console.error(`pkg-preflight rejected dependency lockfile changes with verdict: ${verdict}`);
@@ -80,22 +82,30 @@ for (const requestPath of fs
   }
   if (reason) notInspected.push(reason);
 }
+if (foreignPackages.length > 0) warnAboutForeignPackages(foreignPackages);
 if (notInspected.length > 0) failAsNotInspected(notInspected.join('; '));
 
 function inspect(requestPath) {
   for (let resends = 0; ; resends += 1) {
     const { error, response } = postRequest(requestPath);
     if (error) return { reason: `the request failed: ${error.message}` };
-    const { inspections, verdict } = JSON.parse(response).json;
+    const { inspections, uninspected, verdict } = JSON.parse(response).json;
     const failures = inspections
       .filter((inspection) => inspection.failureKind === 'transient')
       .map((inspection) => `${inspection.package.name}@${inspection.package.target.version}`);
-    if (verdict === 'fail' || failures.length === 0) return { response, verdict };
+    if (verdict === 'fail' || failures.length === 0) return { response, uninspected, verdict };
     if (resends >= TransientFailureResends) {
-      return { reason: `the inspection of ${failures.join(', ')} kept failing`, response, verdict };
+      return { reason: `the inspection of ${failures.join(', ')} kept failing`, response, uninspected, verdict };
     }
     sleep(TransientFailureResendDelaySeconds);
   }
+}
+
+function warnAboutForeignPackages(packages) {
+  const list = packages.map((pkg) => `${pkg.name} in ${pkg.lockfilePath} from ${pkg.registry}`).join('\n');
+  // GitHub needs these escapes to show several lines, and they keep a name in a lockfile from adding a command.
+  const message = list.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
+  console.log(`::warning::pkg-preflight cannot verify packages from these sources. Check them by hand:%0A${message}`);
 }
 
 // Automation outside this repository recognizes this message and reruns the job instead of repairing the change.
