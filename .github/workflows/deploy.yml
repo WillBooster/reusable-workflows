@@ -492,7 +492,7 @@ jobs:
         name: Report that wb deploy changed nothing
         run: |
           if [[ -e "$RUNNER_TEMP/wb-deploy-started" && ! -e "$RUNNER_TEMP/wb-deploy-changing" ]]; then
-            echo '::notice title=wb-deploy-unchanged::wb deploy failed before it changed anything that is deployed.'
+            echo '::notice title=wb-deploy-unchanged::wb deploy ran and did not reach a change of what is deployed.'
           fi
 
       - if: ${{ inputs.health_check_path || inputs.health_check_version }}
