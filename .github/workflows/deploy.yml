@@ -609,9 +609,9 @@ jobs:
         timeout-minutes: 30
         run: |
           set -euo pipefail
-          work_dir="$RUNNER_TEMP/image-packages"
-          rm -rf "$work_dir"
-          mkdir -p "$work_dir/image" "$work_dir/scan"
+          : # One run can deploy several packages, and the names of their artifacts must differ.
+          work_dir="$(mktemp -d "$RUNNER_TEMP/image-packages-XXXXXXXX")"
+          mkdir "$work_dir/image" "$work_dir/scan"
           export IMAGE_ID_FILE="$work_dir/image-id"
           bash "$RUNNER_TEMP/run-ci-setup.sh" deploy/image
           if [[ ! -s "$IMAGE_ID_FILE" ]]; then exit 0; fi
@@ -639,10 +639,9 @@ jobs:
               --java-db-repository ghcr.io/aquasecurity/trivy-java-db:1
             scan
           fi
-          : # One run can deploy several packages, and artifact names must differ.
           {
             echo "file=$work_dir/image-packages.cdx.json"
-            echo "name=image-packages-$(openssl rand -hex 4)"
+            echo "name=$(basename "$work_dir")"
           } >> "$GITHUB_OUTPUT"
         env:
           # v0.77.0. Older releases were compromised once (GHSA-69fq-xp46-6x23), so never refer to a tag.
