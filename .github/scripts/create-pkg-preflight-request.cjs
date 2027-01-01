@@ -10,6 +10,7 @@ const PkgPreflightRetryAttempts = 5;
 const PkgPreflightRetryDelaySeconds = 10;
 const BaseFetchAttempts = 4;
 const BaseFetchRetryDelaySeconds = 10;
+const MaxReportedIssues = 5;
 const TransientFailureResends = 3;
 const TransientFailureResendDelaySeconds = 30;
 const KnownLockfileNames = new Set([
@@ -327,7 +328,9 @@ function postRequest(requestPath) {
   } catch (error) {
     // Repeating a request that the service refuses, such as one with a too large lockfile, cannot succeed.
     if (/^4(?!08|29)\d\d$/u.test(error.stdout)) {
-      console.error(`pkg-preflight refused the request with HTTP status ${error.stdout}${readReason(responsePath)}.`);
+      console.error(
+        `pkg-preflight refused the request with HTTP status ${error.stdout}${readReason(requestPath, responsePath)}.`
+      );
       process.exit(1);
     }
     return { error };
@@ -335,10 +338,16 @@ function postRequest(requestPath) {
   return { response: fs.readFileSync(responsePath, 'utf8') };
 }
 
-function readReason(responsePath) {
+function readReason(requestPath, responsePath) {
   try {
-    // The message quotes the lockfile, so it is escaped to keep it from adding a command to the log.
-    return `: ${JSON.stringify(JSON.parse(fs.readFileSync(responsePath, 'utf8')).json.message)}`;
+    const { data, message } = JSON.parse(fs.readFileSync(responsePath, 'utf8')).json;
+    const { files } = JSON.parse(fs.readFileSync(requestPath, 'utf8')).json;
+    const issues = (data?.issues ?? [])
+      .slice(0, MaxReportedIssues)
+      .map((issue) => `${[files[issue.path[1]]?.path, ...issue.path.slice(2)].join(' ')}: ${issue.message}`);
+    // The reason quotes the lockfile. The escapes keep it from adding a command to the log: `::` is one at the start of a
+    // line, and `##[` anywhere.
+    return `: ${JSON.stringify([message, ...issues].join('; ')).replaceAll('##[', String.raw`##\u005b`)}`;
   } catch {
     return '';
   }
