@@ -66,15 +66,14 @@ for (let index = 0; index < changedFiles.length; index += MaxFilesPerRequest) {
   );
 }
 
-const foreignPackages = [];
 const notInspected = [];
 for (const requestPath of fs
   .readdirSync(requestDir)
   .sort()
   .map((fileName) => path.join(requestDir, fileName))) {
-  const { reason, response, uninspected = [], verdict } = inspect(requestPath);
+  const { foreignPackages, reason, response, verdict } = inspect(requestPath);
   if (response) console.log(response);
-  foreignPackages.push(...uninspected.filter((pkg) => pkg.outcome === 'refuse' && !pkg.isInHouse));
+  if (foreignPackages.length > 0) warnAboutForeignPackages(foreignPackages);
 
   if (verdict === 'fail') {
     console.error(`pkg-preflight rejected dependency lockfile changes with verdict: ${verdict}`);
@@ -82,20 +81,22 @@ for (const requestPath of fs
   }
   if (reason) notInspected.push(reason);
 }
-if (foreignPackages.length > 0) warnAboutForeignPackages(foreignPackages);
 if (notInspected.length > 0) failAsNotInspected(notInspected.join('; '));
 
 function inspect(requestPath) {
+  let foreignPackages = [];
   for (let resends = 0; ; resends += 1) {
     const { error, response } = postRequest(requestPath);
-    if (error) return { reason: `the request failed: ${error.message}` };
+    if (error) return { foreignPackages, reason: `the request failed: ${error.message}` };
     const { inspections, uninspected, verdict } = JSON.parse(response).json;
+    foreignPackages = uninspected.filter(({ outcome }) => outcome === 'refuse');
     const failures = inspections
       .filter((inspection) => inspection.failureKind === 'transient')
       .map((inspection) => `${inspection.package.name}@${inspection.package.target.version}`);
-    if (verdict === 'fail' || failures.length === 0) return { response, uninspected, verdict };
+    if (verdict === 'fail' || failures.length === 0) return { foreignPackages, response, verdict };
     if (resends >= TransientFailureResends) {
-      return { reason: `the inspection of ${failures.join(', ')} kept failing`, response, uninspected, verdict };
+      const reason = `the inspection of ${failures.join(', ')} kept failing`;
+      return { foreignPackages, reason, response, verdict };
     }
     sleep(TransientFailureResendDelaySeconds);
   }
