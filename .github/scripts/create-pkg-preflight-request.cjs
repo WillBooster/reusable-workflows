@@ -70,21 +70,21 @@ for (let index = 0; index < changedFiles.length; index += MaxFilesPerRequest) {
 }
 
 const notInspected = [];
-let isRejected = false;
+let refusal;
 for (const requestPath of fs
   .readdirSync(requestDir)
   .sort()
   .map((fileName) => path.join(requestDir, fileName))) {
-  const { reason, response, verdict } = inspect(requestPath);
-  if (response) report(response);
+  const result = inspect(requestPath);
+  if (result.response) report(result.response);
 
-  isRejected = verdict === 'fail';
-  if (isRejected) break;
-  if (reason) notInspected.push(reason);
+  refusal = result.refusal;
+  if (refusal) break;
+  if (result.reason) notInspected.push(result.reason);
 }
 // Not `process.exit`, which can discard output that a pipe has not taken yet.
-if (isRejected) {
-  console.error('pkg-preflight rejected dependency lockfile changes with verdict: fail');
+if (refusal) {
+  console.error(refusal);
   process.exitCode = 1;
 } else if (notInspected.length > 0) {
   reportNotInspected(notInspected.join('; '));
@@ -95,15 +95,18 @@ function inspect(requestPath) {
   let response;
   for (let resends = 0; ; resends += 1) {
     const result = postRequest(requestPath);
-    if (result.error) return { reason: `the request failed: ${result.error.message}`, response };
+    if (!result.response) return { ...result, response };
     response = result.response;
     const { inspections, verdict } = JSON.parse(response).json;
     const failures = inspections
       .filter((inspection) => inspection.failureKind === 'transient')
       .map((inspection) => `${inspection.package.name}@${inspection.package.target.version}`);
-    if (verdict === 'fail' || failures.length === 0) return { response, verdict };
+    if (verdict === 'fail') {
+      return { refusal: 'pkg-preflight rejected dependency lockfile changes with verdict: fail', response };
+    }
+    if (failures.length === 0) return { response };
     if (resends >= TransientFailureResends) {
-      return { reason: `the inspection of ${failures.join(', ')} kept failing`, response, verdict };
+      return { reason: `the inspection of ${failures.join(', ')} kept failing`, response };
     }
     sleep(TransientFailureResendDelaySeconds);
   }
@@ -335,10 +338,9 @@ function postRequest(requestPath) {
   } catch (error) {
     // Repeating a request that the service refuses, such as one with a too large lockfile, cannot succeed.
     if (/^4(?!08|29)\d\d$/u.test(error.stdout)) {
-      console.error(`pkg-preflight refused the request with HTTP status ${error.stdout}.`);
-      process.exit(1);
+      return { refusal: `pkg-preflight refused the request with HTTP status ${error.stdout}.` };
     }
-    return { error };
+    return { reason: `the request failed: ${error.message}` };
   }
   return { response: fs.readFileSync(responsePath, 'utf8') };
 }
