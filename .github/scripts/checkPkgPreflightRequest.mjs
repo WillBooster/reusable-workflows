@@ -9,7 +9,8 @@ const push = { before: 'base' };
 const rejected = /^pkg-preflight rejected dependency lockfile changes with verdict: fail$/mu;
 const notInspected = /^pkg-preflight did not inspect dependency lockfile changes; rerun this job: .*foo@1\.0\.0/mu;
 const baseMissing = /^pkg-preflight did not inspect dependency lockfile changes; rerun this job: the base commit/mu;
-const foreignWarning = /^::warning::.*:%0Afoo%0A::error::100%25 in bun\.lock from https:\/\/git\.example\/foo\.git$/mu;
+const foreignWarning =
+  /^::warning::.* 1 package\(s\)\..*:%0Afoo%0A::error::100%25@1\.0\.0 in bun\.lock from https:\/\/git\.example\/foo\.git$/mu;
 
 // `responses` holds the failure kind of each response in order; the last one repeats.
 const cases = [
@@ -158,7 +159,12 @@ function toResponse(kind) {
   const failureKind = ['not-found', 'transient', 'unsupported'].includes(kind) ? kind : undefined;
   const verdict = kind.startsWith('rejected') ? 'fail' : failureKind ? 'warn' : 'pass';
   const target = { version: '1.0.0' };
-  const source = { name: 'foo\n::error::100%', lockfilePath: 'bun.lock', registry: 'https://git.example/foo.git' };
+  const source = {
+    name: 'foo\n::error::100%',
+    version: '1.0.0',
+    lockfilePath: 'bun.lock',
+    registry: 'https://git.example/foo.git',
+  };
   const uninspected = [];
   if (kind.endsWith('foreign')) uninspected.push({ ...source, isInHouse: false, outcome: 'refuse' });
   if (kind === 'in-house') uninspected.push({ ...source, isInHouse: true, outcome: 'cannot-inspect' });

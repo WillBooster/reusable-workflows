@@ -72,8 +72,9 @@ for (const requestPath of fs
   .sort()
   .map((fileName) => path.join(requestDir, fileName))) {
   const { foreignPackages, reason, response, verdict } = inspect(requestPath);
-  if (response) console.log(response);
+  // Before the response, which can fill the pipe so that `process.exit` discards what follows.
   if (foreignPackages.length > 0) warnAboutForeignPackages(foreignPackages);
+  if (response) console.log(response);
 
   if (verdict === 'fail') {
     console.error(`pkg-preflight rejected dependency lockfile changes with verdict: ${verdict}`);
@@ -103,10 +104,14 @@ function inspect(requestPath) {
 }
 
 function warnAboutForeignPackages(packages) {
-  const list = packages.map((pkg) => `${pkg.name} in ${pkg.lockfilePath} from ${pkg.registry}`).join('\n');
+  const lines = [
+    // GitHub cuts off a long message, so the number comes first.
+    `pkg-preflight cannot verify the source of ${packages.length} package(s). Check by hand all that the log of this step lists under "uninspected" with the outcome "refuse":`,
+    ...packages.map((pkg) => `${pkg.name}@${pkg.version} in ${pkg.lockfilePath} from ${pkg.registry}`),
+  ];
   // GitHub needs these escapes to show several lines, and they keep a name in a lockfile from adding a command.
-  const message = list.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
-  console.log(`::warning::pkg-preflight cannot verify packages from these sources. Check them by hand:%0A${message}`);
+  const message = lines.join('\n').replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
+  console.log(`::warning::${message}`);
 }
 
 // Automation outside this repository recognizes this message and reruns the job instead of repairing the change.
