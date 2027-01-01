@@ -12,6 +12,15 @@ Private callers always use self-hosted runners. `github_hosted_runner` remains a
 
 Public callers default to `ubuntu-latest` and may override `runs_on`. Unknown visibility uses self-hosted defaults. `bun run test` evaluates the workflow expressions with GitHub's expression engine to check this policy; CI runs it alongside actionlint.
 
+## Package list of the deployed image
+
+After a production deployment, `deploy.yml` lists the packages of the deployed container image (operating system and language packages) as CycloneDX and keeps it for up to 90 days, as the caller's artifact retention allows, as an artifact of the run. Its name is `image-packages-` and a random suffix. A caller takes part by declaring the package script `deploy/image` in the package of `working_directory` (the root is the fallback, so declare it there only if every deployment ships that image), which writes the ID of the image to the file named by `$IMAGE_ID_FILE`:
+
+- an image built by the deploy script: `docker image inspect --format '{{.Id}}' "$IMAGE_TAG" > "$IMAGE_ID_FILE"`
+- an image built by the hosting platform: build it again with `docker build --build-arg WB_VERSION --iidfile "$IMAGE_ID_FILE" …`. Such a list shows an equivalent image built minutes later, not the deployed one itself. Pin every base image by digest and declare `ARG WB_VERSION` before the steps that install operating system packages, so that neither side takes them from a cached layer of an older version. When the same version is deployed again, a layer may still come from the cache.
+
+The workflow passes no secrets to the script, so an image whose build needs one cannot be built again there. Still, the script runs in the deploy job and can use credentials that earlier steps left there, like the other hooks. Only the scanner is isolated. Without the script, or if listing fails, the deployment still succeeds and has no artifact.
+
 ## Secrets contract for callers
 
 The four install-capable workflows (`test.yml`, `deploy.yml`, `release.yml`, `run-script.yml`) declare these optional secrets:
