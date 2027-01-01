@@ -619,7 +619,7 @@ jobs:
           : # The runner follows commands in the output of a step, such as one that sets the file to upload, and the scanner
           : # could print one or put it into a file name. So the rest is printed without the characters of a command.
           exec 3>&1 > "$work_dir/log" 2>&1
-          trap 'rm -rf "$work_dir/image" "$work_dir/scan"; tr "#:" "  " < "$work_dir/log" >&3' EXIT
+          trap 'rm -rf "$work_dir/image" "$work_dir/scan" || true; tr "#:" "  " < "$work_dir/log" >&3' EXIT
           sandbox=(docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges
             --user "$(id -u):$(id -g)" --volume "$work_dir/scan:/scan" --env TMPDIR=/scan)
           options=(--cache-dir /scan/cache --disable-telemetry --skip-version-check)
