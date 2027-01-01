@@ -459,9 +459,17 @@ jobs:
             // The tool passes only the commits in the directory of a package to its analyzer. This also releases each
             // package whose root lockfile changed since its last release, as what it bundles may have changed.
             const manifest = JSON.parse(fs.readFileSync("package.json", "utf8"));
-            if (manifest.devDependencies?.["@anolilab/multi-semantic-release"]) {
-              manifest["multi-release"] = { ...manifest["multi-release"], rootFiles: { files: ["bun.lock"] } };
-              fs.writeFileSync("package.json", JSON.stringify(manifest, undefined, 2));
+            if ({ ...manifest.dependencies, ...manifest.devDependencies }["@anolilab/multi-semantic-release"]) {
+              // The tool reads only the first settings it finds, so adding some here would disable those in a file.
+              const file = fs.readdirSync(".").find((name) => /^(\.multi-releaserc|multi-release\.config\.)/.test(name));
+              if (file) {
+                console.log(`::warning::Move the settings in ${file} to "multi-release" in package.json to release packages for a changed bun.lock.`);
+              } else {
+                const settings = manifest["multi-release"];
+                const files = [...(settings?.rootFiles?.files ?? []), "bun.lock"];
+                manifest["multi-release"] = { ...settings, rootFiles: { ...settings?.rootFiles, files } };
+                fs.writeFileSync("package.json", JSON.stringify(manifest, undefined, 2));
+              }
             }
             const path = ".releaserc.json";
             const config = fs.existsSync(path) ? JSON.parse(fs.readFileSync(path, "utf8")) : {};
