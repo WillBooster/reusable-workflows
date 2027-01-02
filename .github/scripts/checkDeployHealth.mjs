@@ -2,13 +2,14 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import http from 'node:http';
-import path from 'node:path';
 
 import { data, Evaluator, Lexer, Parser } from '@actions/expressions';
 
-const ACTION_DIR = path.resolve('.github/actions/check-deploy-health');
-const ACTION_ENTRYPOINT = path.join(ACTION_DIR, 'index.mjs');
 const SAMPLE_SHA = 'abcdef1234567890abcdef1234567890abcdef12';
+const DEPLOY_WORKFLOW = Bun.YAML.parse(await fs.readFile('.github/workflows/deploy.yml', 'utf8'));
+const HEALTH_CHECK_STEP = DEPLOY_WORKFLOW.jobs.deploy.steps.find(
+  (entry) => entry.name === 'Check health of deployed server'
+);
 
 await verifyWorkflowAndDiscordExpressions();
 await verifyImmediateApiPingLock();
@@ -25,38 +26,37 @@ await verifyDeadlineBoundsInFlightAndSubsequentCandidates();
 console.log('Checked post-deploy health probing, version locking, and Discord URL formatting.');
 
 async function verifyWorkflowAndDiscordExpressions() {
-  const workflow = Bun.YAML.parse(await fs.readFile('.github/workflows/deploy.yml', 'utf8'));
-  const { inputs } = workflow.on.workflow_call;
+  const { inputs } = DEPLOY_WORKFLOW.on.workflow_call;
   assert.ok(inputs.health_check_path && inputs.health_check_version && inputs.server_url);
 
-  const step = workflow.jobs.deploy.steps.find((entry) => entry.name === 'Check health of deployed server');
-  assert.ok(step, 'Missing Check health of deployed server step in deploy.yml');
-  assert.equal(step.uses, 'WillBooster/reusable-workflows/.github/actions/check-deploy-health@main');
+  assert.ok(HEALTH_CHECK_STEP?.run, 'Missing inline Check health of deployed server step in deploy.yml');
+  assert.equal(HEALTH_CHECK_STEP.uses, undefined);
 
-  assert.equal(Boolean(evaluateExpression(step.if, { inputs: { server_url: '', health_check_path: '' } })), false);
   assert.equal(
-    Boolean(evaluateExpression(step.if, { inputs: { server_url: 'https://example.com', health_check_path: '' } })),
+    Boolean(evaluateExpression(HEALTH_CHECK_STEP.if, { inputs: { server_url: '', health_check_path: '' } })),
+    false
+  );
+  assert.equal(
+    Boolean(
+      evaluateExpression(HEALTH_CHECK_STEP.if, { inputs: { server_url: 'https://example.com', health_check_path: '' } })
+    ),
     true
   );
   assert.equal(
-    Boolean(evaluateExpression(step.if, { inputs: { server_url: '', health_check_path: '/health' } })),
+    Boolean(evaluateExpression(HEALTH_CHECK_STEP.if, { inputs: { server_url: '', health_check_path: '/health' } })),
     true
   );
 
-  const action = Bun.YAML.parse(await fs.readFile(path.join(ACTION_DIR, 'action.yml'), 'utf8'));
-  const actionStep = action.runs.steps[0];
-  const inputsContext = {
-    inputs: {
-      'health-check-path': evaluateExpression(step.with['health-check-path'], {
-        inputs: { health_check_path: '/health' },
-      }),
-      'server-url': evaluateExpression(step.with['server-url'], { inputs: { server_url: 'https://example.com' } }),
-    },
-  };
-  assert.equal(evaluateExpression(actionStep.env.HEALTH_CHECK_PATH, inputsContext), '/health');
-  assert.equal(evaluateExpression(actionStep.env.SERVER_URL, inputsContext), 'https://example.com');
+  assert.equal(
+    evaluateExpression(HEALTH_CHECK_STEP.env.HEALTH_CHECK_PATH, { inputs: { health_check_path: '/health' } }),
+    '/health'
+  );
+  assert.equal(
+    evaluateExpression(HEALTH_CHECK_STEP.env.SERVER_URL, { inputs: { server_url: 'https://example.com' } }),
+    'https://example.com'
+  );
 
-  const discordSteps = workflow.jobs.deploy.steps.filter((entry) => entry.env?.CONTENT_JSON);
+  const discordSteps = DEPLOY_WORKFLOW.jobs.deploy.steps.filter((entry) => entry.env?.CONTENT_JSON);
   assert.equal(discordSteps.length, 3);
   const baseDiscordEnv = {
     COMMIT_LINK: '[v1.0.0](https://github.com/owner/repo/commits/v1.0.0)',
@@ -345,16 +345,16 @@ async function withServer(handler, callback) {
   }
 }
 
-async function runActionStep(envOverrides) {
-  const action = Bun.YAML.parse(await fs.readFile(path.join(ACTION_DIR, 'action.yml'), 'utf8'));
-  return spawnCommand('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', action.runs.steps[0].run], {
-    GITHUB_ACTION_PATH: ACTION_DIR,
-    ...envOverrides,
-  });
+function runActionStep(envOverrides) {
+  return runHealthCheck(envOverrides);
 }
 
 function runHealthCheck(envOverrides, extraArgs = []) {
-  return spawnCommand('node', [ACTION_ENTRYPOINT, ...extraArgs], envOverrides);
+  return spawnCommand(
+    'bash',
+    ['--noprofile', '--norc', '-eo', 'pipefail', '-c', HEALTH_CHECK_STEP.run, '_', ...extraArgs],
+    envOverrides
+  );
 }
 
 function spawnCommand(command, args, envOverrides) {
