@@ -590,13 +590,13 @@ jobs:
           }
 
           function normalizeBaseUrl(serverUrl) {
-            const baseUrl = serverUrl.replace(/[?#].*$/u, '').replace(/\/+$/u, '');
             try {
-              const parsed = new URL(baseUrl);
+              const parsed = new URL(serverUrl);
               if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.host) {
+                const cleanPath = parsed.pathname.replace(/\/+$/u, '');
                 const httpsUpgradeOrigin =
                   parsed.protocol === 'http:' && !parsed.port ? `https://${parsed.hostname}` : undefined;
-                return { baseUrl, httpsUpgradeOrigin, origin: parsed.origin };
+                return { baseUrl: `${parsed.origin}${cleanPath}`, httpsUpgradeOrigin, origin: parsed.origin };
               }
             } catch {}
             return undefined;

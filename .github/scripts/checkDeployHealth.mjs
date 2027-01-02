@@ -43,6 +43,7 @@ async function verifyWorkflowAndDiscordExpressions() {
   const { inputs } = DEPLOY_WORKFLOW.on.workflow_call;
   assert.ok(inputs.health_check_path && inputs.health_check_version && inputs.server_url);
 
+  assert.ok(SET_ENV_STEP?.run, 'Missing Set environment variables step in deploy.yml');
   assert.ok(HEALTH_CHECK_STEP?.run, 'Missing inline Check health of deployed server step in deploy.yml');
   assert.equal(HEALTH_CHECK_STEP.uses, undefined);
 
@@ -107,7 +108,7 @@ async function verifyImmediateApiPingLock() {
       sendJson(res, 200, { status: 'ok', version: 'v1.2.3' });
     },
     async (origin) => {
-      const result = await runActionStep({ SERVER_URL: origin, WB_VERSION: 'v1.2.3' });
+      const result = await runHealthCheck({ SERVER_URL: origin, WB_VERSION: 'v1.2.3' });
       assert.equal(result.code, 0, result.output);
       assert.match(result.output, /Health check passed on attempt 1: .+\/api\/ping \(version: v1\.2\.3\)/u);
       assert.deepEqual(requests, [{ url: '/api/ping', cacheControl: 'no-cache' }]);
@@ -158,7 +159,7 @@ async function verifyRollingDeployLocksVersionEndpoint() {
       if (req.url === '/api/ping') {
         pingCalls += 1;
         if (pingCalls === 1) sendJson(res, 200, { status: 'ok', version: 'v1.0.0' });
-        else if (pingCalls === 2) sendText(res, 404, 'Restarting');
+        else if (pingCalls <= 3) sendText(res, 404, 'Restarting');
         else sendJson(res, 200, { status: 'ok', version: 'v1.0.1' });
         return;
       }
@@ -170,9 +171,9 @@ async function verifyRollingDeployLocksVersionEndpoint() {
         '--poll-timeout-ms=1500',
       ]);
       assert.equal(result.code, 0, result.output);
-      assert.deepEqual(paths, ['/api/ping', '/api/ping', '/api/ping']);
+      assert.deepEqual(paths, ['/api/ping', '/api/ping', '/api/ping', '/api/ping']);
       assert.match(result.output, /Expected version v1\.0\.1, but got "v1\.0\.0"/u);
-      assert.match(result.output, /Health check passed on attempt 3: .+\/api\/ping \(version: v1\.0\.1\)/u);
+      assert.match(result.output, /Health check passed on attempt 4: .+\/api\/ping \(version: v1\.0\.1\)/u);
     }
   );
 }
@@ -230,11 +231,11 @@ async function verifyVersionlessResponsesFail() {
 }
 
 async function verifyMissingAndInvalidServerUrlHandling() {
-  const missingUrl = await runActionStep({ HEALTH_CHECK_PATH: '/api/ping', SERVER_URL: '  ' });
+  const missingUrl = await runHealthCheck({ HEALTH_CHECK_PATH: '/api/ping', SERVER_URL: '  ' });
   assert.equal(missingUrl.code, 1, missingUrl.output);
   assert.match(missingUrl.output, /::error::server_url is required/u);
 
-  const badScheme = await runActionStep({
+  const badScheme = await runHealthCheck({
     HEALTH_CHECK_PATH: '',
     SERVER_URL: 'ftp://example.com/?key=secret-token',
   });
@@ -253,7 +254,7 @@ async function verifyExplicitPathUrlNormalizationAndShaMatching() {
       else sendJson(res, 200, { version: '1111111' });
     },
     async (origin) => {
-      const stripped = await runActionStep({
+      const stripped = await runHealthCheck({
         SERVER_URL: `${origin}///?key=secret-value#section`,
         HEALTH_CHECK_PATH: '/health',
         WB_VERSION: 'v2.4.0',
@@ -314,9 +315,12 @@ async function verifyCheckedOutBranchShaOverridesEventGithubSha() {
     assert.equal(setEnvRes.status, 0, setEnvRes.stderr);
     const exportedEnv = Object.fromEntries(
       (await fs.readFile(githubEnvFile, 'utf8'))
-        .trim()
         .split('\n')
-        .map((line) => line.split('='))
+        .filter((line) => line.includes('='))
+        .map((line) => {
+          const separator = line.indexOf('=');
+          return [line.slice(0, separator), line.slice(separator + 1)];
+        })
     );
     assert.equal(exportedEnv.WB_COMMIT_SHA, deployedSha);
 
@@ -462,7 +466,13 @@ function evaluateExpression(rawExpression, rawContext) {
 
 async function withServer(handler, callback) {
   const server = http.createServer(handler);
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      server.off('error', reject);
+      resolve();
+    });
+  });
   const address = server.address();
   try {
     await callback(`http://127.0.0.1:${address.port}`);
@@ -470,10 +480,6 @@ async function withServer(handler, callback) {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
   }
-}
-
-function runActionStep(envOverrides) {
-  return runHealthCheck(envOverrides);
 }
 
 function runHealthCheck(envOverrides, extraArgs = []) {
