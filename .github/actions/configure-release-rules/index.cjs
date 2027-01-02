@@ -1,8 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const { detectPackageCargoChanges, publishedCrateDiff } = require('./cargoDeps.cjs');
-const { detectJsLockfileChanges } = require('./jsDeps.cjs');
+const { publishedCrateDiff } = require('./cargoDeps.cjs');
 const {
   loadReleaseConfig,
   prependAnalyzer,
@@ -12,14 +11,12 @@ const {
 const {
   BUN_LOCK,
   MANIFEST_FILE,
-  TEST_PATH_RE,
   allManifestDeps,
-  expandBuildText,
-  gitChangedFiles,
   gitShow,
   manifestPathOf,
   parseJson,
   parseJsonc,
+  readAt,
   readJson,
   readText,
   runMust,
@@ -33,6 +30,16 @@ const DEP_PATCH_RULES = [
   { type: 'chore', scope: 'deps-*', release: 'patch' },
   { type: 'build', scope: 'deps', release: 'patch' },
   { type: 'build', scope: 'deps-*', release: 'patch' },
+];
+
+const DEFAULT_BRANCHES = [
+  '+([0-9])?(.{+([0-9]),x}).x',
+  'master',
+  'main',
+  'next',
+  'next-major',
+  { name: 'beta', prerelease: true },
+  { name: 'alpha', prerelease: true },
 ];
 
 main();
@@ -90,28 +97,75 @@ function createRepoState(manifest, effectiveRelease) {
       name === '@willbooster/wb' ||
       name === '@willbooster/wb/release-plugin'
   );
-  const deploysExec = plugins.some(
-    ([name, opts]) =>
-      name === '@semantic-release/exec' && (Boolean(opts?.publishCmd) || /\bdeploy\b/u.test(opts?.prepareCmd ?? ''))
-  );
-  const deploysService = Boolean(process.env.TRIGGER_DEPLOY_WORKFLOW) || publishPlugins.length === 0 || deploysExec;
   const tracked = runMust('git', ['ls-files']).split('\n').filter(Boolean);
   const trackedSet = new Set(tracked);
   const tags = runMust('git', ['tag', '--merged', 'HEAD']).split('\n').filter(Boolean);
   const bunLock = fs.existsSync(BUN_LOCK) ? parseJsonc(readText(BUN_LOCK)) : undefined;
-  const workspaceDirs = discoverWorkspaces(manifest, bunLock, tracked, trackedSet);
   return {
+    activeBranch: resolveActiveBranch(effectiveRelease.branches),
     bunLock,
-    bundledDevCache: new Map(),
     cache: new Map(),
-    deploysService,
     manifest,
     publishPlugins,
+    tagNotes: readSemanticReleaseNotes(),
     tags,
     tracked,
     trackedSet,
-    workspaceDirs,
+    workspaceDirs: discoverWorkspaces(manifest, bunLock, tracked, trackedSet),
   };
+}
+
+function resolveActiveBranch(configuredBranches) {
+  const refName =
+    process.env.GITHUB_REF_NAME ||
+    (process.env.GITHUB_REF ?? '').replace(/^refs\/heads\//u, '') ||
+    runMust('git', ['rev-parse', '--abbrev-ref', 'HEAD']).trim();
+  const entries = (Array.isArray(configuredBranches) ? configuredBranches : DEFAULT_BRANCHES).map((item) =>
+    typeof item === 'string' ? { name: item } : item
+  );
+  const entry = entries.find((item) => typeof item?.name === 'string' && matchesBranchPattern(item.name, refName));
+  if (!entry?.prerelease) return { channel: entry?.channel ?? null, prerelease: undefined, type: 'release' };
+  const preId = String(entry.prerelease === true ? refName : entry.prerelease);
+  const channel = entry.channel === false ? null : (entry.channel ?? refName);
+  return { channel, prerelease: preId, type: 'prerelease' };
+}
+
+function matchesBranchPattern(pattern, branchName) {
+  if (pattern === branchName) return true;
+  if (pattern === '+([0-9])?(.{+([0-9]),x}).x') return /^\d+(?:\.(?:\d+|x))?\.x$/u.test(branchName);
+  return workspaceGlobToRegExp(pattern).test(branchName);
+}
+
+function readSemanticReleaseNotes() {
+  const map = new Map();
+  const raw = runMust('git', [
+    'log',
+    '--tags=*',
+    '--decorate-refs=refs/tags/*',
+    '--no-walk',
+    '--format=%d%x09%N',
+    '--notes=refs/notes/semantic-release*',
+  ]);
+  for (const line of raw.split('\n')) {
+    const tab = line.indexOf('\t');
+    if (tab < 0) continue;
+    const noteText = line.slice(tab + 1).trim();
+    if (!noteText) continue;
+    const parsedNote = tryParseNote(noteText);
+    if (!parsedNote) continue;
+    for (const match of line.slice(0, tab).matchAll(/tag: ([^,)]+)/gu)) {
+      map.set(match[1], parsedNote.channels ?? [null]);
+    }
+  }
+  return map;
+}
+
+function tryParseNote(noteText) {
+  try {
+    return parseJson(noteText);
+  } catch {
+    return undefined;
+  }
 }
 
 function discoverWorkspaces(manifest, bunLock, tracked, trackedSet) {
@@ -120,6 +174,7 @@ function discoverWorkspaces(manifest, bunLock, tracked, trackedSet) {
   }
   const patterns = Array.isArray(manifest.workspaces) ? manifest.workspaces : (manifest.workspaces?.packages ?? []);
   const regexes = patterns
+    .filter((pat) => typeof pat === 'string')
     .map((pat) => pat.replace(/^\.\//u, '').replace(/\/+$/u, ''))
     .filter(Boolean)
     .map(workspaceGlobToRegExp);
@@ -162,34 +217,66 @@ function evaluateWorkspaceDepRelease(state, settings, dir) {
   const ignorePrivate = settings?.ignorePrivate ?? true;
   const pkg = readJson(manifestPathOf(dir));
   if ((ignorePrivate && pkg.private) || !pkg.name) return undefined;
-  const tagFormat = resolveTagTemplate(settings?.tagFormat ?? '${name}@${version}', pkg.name);
-  const lastTag = findLastTag(state.tags, tagFormat);
-  const depRelease = classifyUnreleasedDepCommits(lastTag);
-  if (!depRelease) return undefined;
-  const change = resolveWorkspaceChange(state, dir, lastTag);
-  return change.changed ? { files: change.files, pkg, release: depRelease } : undefined;
+  const tagFormat = (settings?.tagFormat ?? '${name}@${version}').replaceAll('${name}', pkg.name);
+  const lastTag = findLastTag(state, tagFormat);
+  const depOutcome = classifyWorkspaceDepCommits(state, dir, lastTag);
+  return depOutcome ? { files: depOutcome.files, pkg, release: depOutcome.release } : undefined;
 }
 
-function resolveTagTemplate(rawFormat, packageName) {
-  return rawFormat.replaceAll('${name}', packageName);
+function classifyWorkspaceDepCommits(state, dir, tag) {
+  const commits = readDepCommits(tag);
+  const files = new Set();
+  let release;
+  for (const commit of commits) {
+    const touched = readCommitTouchedFiles(state, commit.sha);
+    const relevant = touched.filter((file) => resolveOwningWorkspace(state.workspaceDirs, file) in { '': 1, [dir]: 1 });
+    if (touched.length > 0 && relevant.length === 0) continue;
+    for (const file of relevant) files.add(file);
+    release = commit.breaking || release === 'major' ? 'major' : 'patch';
+  }
+  return release ? { files: [...files].sort(), release } : undefined;
 }
 
-function resolveWorkspaceChange(state, dir, lastTag) {
-  if (state.deploysService) return { changed: true, files: lastTag ? gitChangedFiles(lastTag) : [] };
-  return lastTag ? detectPackageDepChanges(state, dir, lastTag) : { changed: false, files: [] };
+function readCommitTouchedFiles(state, sha) {
+  const key = `DT:${sha}`;
+  if (!state.cache.has(key)) {
+    const out = runMust('git', [
+      'diff-tree',
+      '--no-commit-id',
+      '--name-only',
+      '-r',
+      '--root',
+      '-m',
+      '--first-parent',
+      sha,
+    ]);
+    state.cache.set(key, out.split('\n').filter(Boolean));
+  }
+  return state.cache.get(key);
+}
+
+function resolveOwningWorkspace(workspaceDirs, filePath) {
+  let owner = '';
+  for (const ws of workspaceDirs) {
+    if ((filePath === ws || filePath.startsWith(`${ws}/`)) && ws.length > owner.length) owner = ws;
+  }
+  return owner;
 }
 
 function applySingleDefaultBranch(state, releaseCfg) {
-  const lastTag = findLastTag(state.tags, releaseCfg.effective.tagFormat ?? 'v${version}');
-  if (!classifyUnreleasedDepCommits(lastTag)) return;
-  const pkgDirs = resolvePublishedPackageDirs(state);
+  const lastTag = findLastTag(state, releaseCfg.effective.tagFormat ?? 'v${version}');
+  if (readDepCommits(lastTag).length === 0) return;
   const crates = [...new Set(state.publishPlugins.map(([, opts]) => opts?.crate).filter(Boolean))];
-  const shouldRelease =
-    state.deploysService ||
-    (Boolean(lastTag) &&
-      (crates.some((crate) => publishedCrateDiff(state, crate, lastTag).length > 0) ||
-        pkgDirs.some((dir) => detectPackageDepChanges(state, dir, lastTag).changed)));
-  if (shouldRelease) prependAnalyzer(releaseCfg, DEP_PATCH_RULES);
+  if (crates.length === 0 || Boolean(process.env.TRIGGER_DEPLOY_WORKFLOW)) {
+    prependAnalyzer(releaseCfg, DEP_PATCH_RULES);
+    return;
+  }
+  if (!lastTag) return;
+  const pkgDirs = resolvePublishedPackageDirs(state);
+  const changed =
+    crates.some((crate) => publishedCrateDiff(state, crate, lastTag).length > 0) ||
+    pkgDirs.some((dir) => grammarManifestChanged(state, dir, lastTag));
+  if (changed) prependAnalyzer(releaseCfg, DEP_PATCH_RULES);
 }
 
 function resolvePublishedPackageDirs(state) {
@@ -203,19 +290,56 @@ function resolvePublishedPackageDirs(state) {
   ];
 }
 
-function findLastTag(tags, template) {
+function grammarManifestChanged(state, dir, tag) {
+  const mPath = manifestPathOf(dir);
+  const baseText = gitShow(tag, mPath);
+  if (baseText === undefined) return true;
+  const headPkg = readJson(mPath);
+  const basePkg = parseJson(baseText);
+  const baseLock = state.bunLock ? readAt(state, `refs/tags/${tag}`, BUN_LOCK, parseJsonc) : undefined;
+  return grammarShippedFields(headPkg, state.bunLock) !== grammarShippedFields(basePkg, baseLock);
+}
+
+function grammarShippedFields(pkg, bunLock) {
+  const peers = pkg.peerDependencies ?? {};
+  const copiedDevs = Object.entries(pkg.devDependencies ?? {})
+    .filter(([name]) => !(name in peers) && /(?:^|\/)tree-sitter-(?!cli$)/u.test(name))
+    .map(([name, ver]) => [name, ver, bunLock?.packages?.[name]?.[0] ?? '']);
+  return stableStringify([
+    pkg.bundleDependencies,
+    pkg.bundledDependencies,
+    copiedDevs,
+    pkg.dependencies,
+    pkg.optionalDependencies,
+    pkg.peerDependencies,
+    pkg.peerDependenciesMeta,
+  ]);
+}
+
+function findLastTag(state, template) {
   const escaped = template
     .replaceAll(/[.*+?^${}()|[\]\\]/gu, '\\$&')
     .replace('\\$\\{version\\}', '(\\d+)\\.(\\d+)\\.(\\d+)(?:-([0-9A-Za-z.-]+))?(?:\\+[0-9A-Za-z.-]+)?');
   const pattern = new RegExp(`^${escaped}$`, 'u');
   let best;
-  for (const tag of tags) {
+  for (const tag of state.tags) {
     const match = pattern.exec(tag);
     if (!match) continue;
     const parsed = { major: +match[1], minor: +match[2], patch: +match[3], pre: match[4] ?? '' };
+    if (Number.isNaN(parsed.major) || Number.isNaN(parsed.minor) || Number.isNaN(parsed.patch)) continue;
+    if (!isTagEligibleForBranch(state, tag, parsed)) continue;
     if (!best || compareSemver(parsed, best.parsed) > 0) best = { parsed, tag };
   }
   return best?.tag;
+}
+
+function isTagEligibleForBranch(state, tag, parsed) {
+  if (!parsed.pre) return true;
+  const branch = state.activeBranch;
+  if (branch.type !== 'prerelease') return false;
+  if (!parsed.pre.split('.').includes(branch.prerelease)) return false;
+  if (!state.tagNotes.has(tag)) return true;
+  return state.tagNotes.get(tag).some((ch) => ch === branch.channel || (!ch && !branch.channel));
 }
 
 function compareSemver(a, b) {
@@ -244,52 +368,18 @@ function comparePrereleaseId(idA, idB) {
   return idA < idB ? -1 : 1;
 }
 
-function classifyUnreleasedDepCommits(tag) {
+function readDepCommits(tag) {
   const range = tag ? `refs/tags/${tag}..HEAD` : 'HEAD';
   const raw = runMust('git', ['log', '--format=%H%x00%s%x00%b%x1e', '--end-of-options', range]);
-  let matched = false;
+  const commits = [];
   for (const record of raw.split('\x1e')) {
     const parts = record.trim().split('\x00');
+    const sha = parts[0] ?? '';
     const subject = parts[1] ?? '';
     const body = parts[2] ?? '';
-    if (!/^(?:chore|build)\(deps(?:-.*)?\)!?: /u.test(subject)) continue;
-    matched = true;
-    if (/^(?:chore|build)\(deps(?:-.*)?\)!: /u.test(subject) || /^BREAKING[ -]CHANGE:\s/mu.test(body)) {
-      return 'major';
-    }
+    if (!sha || !/^(?:chore|build)\(deps(?:-.*)?\)!?: /u.test(subject)) continue;
+    const breaking = /^(?:chore|build)\(deps(?:-.*)?\)!: /u.test(subject) || /^BREAKING[ -]CHANGE:\s/mu.test(body);
+    commits.push({ breaking, sha });
   }
-  return matched ? 'patch' : undefined;
-}
-
-function detectPackageDepChanges(state, dir, tag) {
-  const mPath = manifestPathOf(dir);
-  const baseText = gitShow(tag, mPath);
-  if (baseText === undefined) return { changed: true, files: [mPath] };
-  const headPkg = readJson(mPath);
-  const basePkg = parseJson(baseText);
-  if (manifestShippedFields(headPkg) !== manifestShippedFields(basePkg)) {
-    return { changed: true, files: [mPath] };
-  }
-  const cargoChanges = detectPackageCargoChanges(state, dir, headPkg, tag);
-  if (cargoChanges.length > 0) return { changed: true, files: cargoChanges };
-  const pyChanges = detectPythonLockChanges(state, dir, headPkg, tag);
-  if (pyChanges.length > 0) return { changed: true, files: pyChanges };
-  return detectJsLockfileChanges(state, dir, headPkg, basePkg, tag);
-}
-
-function manifestShippedFields(pkg) {
-  return stableStringify([
-    pkg.bundleDependencies,
-    pkg.bundledDependencies,
-    pkg.dependencies,
-    pkg.optionalDependencies,
-    pkg.peerDependencies,
-    pkg.peerDependenciesMeta,
-  ]);
-}
-
-function detectPythonLockChanges(state, dir, headPkg, tag) {
-  if (!/\b(?:uv|poetry)\b/u.test(expandBuildText(state, dir, headPkg))) return [];
-  const pyLocks = state.tracked.filter((f) => !TEST_PATH_RE.test(f) && /(?:^|\/)(?:uv|poetry)\.lock$/u.test(f));
-  return pyLocks.length > 0 ? gitChangedFiles(tag, pyLocks) : [];
+  return commits;
 }

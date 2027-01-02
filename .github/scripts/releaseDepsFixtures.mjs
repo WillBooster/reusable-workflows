@@ -44,56 +44,9 @@ export function grammarFiles({ cc, copiedGrammar, crossSpawn, lang, oxlint, runt
   };
 }
 
-export function runtimeLibFiles({ hoisted = true, inManifestRelease = false, oxlint, qs }) {
-  const pkg = {
-    name: 'runtime-lib',
-    scripts: { build: 'build-ts lib' },
-    dependencies: { 'http-client': '1.0.0' },
-    devDependencies: { oxlint },
-    ...(inManifestRelease && { release: JSON.parse(releasercJson('@willbooster/wb')) }),
-  };
-  const packages = hoisted
-    ? {
-        'http-client': ['http-client@1.0.0', '', { dependencies: { qs: '^6.16.0' } }, 'sha512-hc1'],
-        oxlint: [`oxlint@${oxlint}`, '', {}, `sha512-ox-${oxlint}`],
-        qs: [`qs@${qs}`, '', {}, `sha512-qs-${qs}`],
-      }
-    : {
-        'http-client': ['http-client@1.0.0', '', { dependencies: { qs: '^6.16.0' } }, 'sha512-hc1'],
-        'http-client/qs': [`qs@${qs}`, '', {}, `sha512-qs-${qs}`],
-        oxlint: [`oxlint@${oxlint}`, '', { dependencies: { qs: '^5.0.0' } }, `sha512-ox-${oxlint}`],
-        qs: ['qs@5.0.0', '', {}, 'sha512-qs-5'],
-      };
-  return {
-    'bun.lock': makeBunLock({
-      workspaces: {
-        '': { name: 'runtime-lib', dependencies: { 'http-client': '1.0.0' }, devDependencies: { oxlint } },
-      },
-      packages,
-    }),
-    'package.json': JSON.stringify(pkg),
-  };
-}
-
-export function yarnLibFiles({ berry = false, bom = false, oxlint, qs }) {
-  const prefix = bom ? '\uFEFF' : '';
-  return {
-    'package.json': `${prefix}${JSON.stringify({
-      name: 'yarn-runtime-lib',
-      scripts: { build: 'echo built-yarn', release: 'echo released-yarn' },
-      dependencies: { 'http-client': '1.0.0' },
-      devDependencies: { oxlint },
-    })}`,
-    'yarn.lock': berry
-      ? `__metadata:\n  version: 8\n\n"http-client@npm:1.0.0":\n  version: 1.0.0\n  resolution: "http-client@npm:1.0.0"\n  dependencies:\n    qs: "npm:^6.16.0"\n  checksum: hc1\n\n"oxlint@npm:${oxlint}":\n  version: ${oxlint}\n  resolution: "oxlint@npm:${oxlint}"\n  checksum: ox-${oxlint}\n\n"qs@npm:^6.16.0":\n  version: ${qs}\n  resolution: "qs@npm:${qs}"\n  checksum: qs-${qs}\n`
-      : `# yarn lockfile v1\n\nhttp-client@1.0.0:\n  version "1.0.0"\n  integrity sha512-hc1\n  dependencies:\n    qs "^6.16.0"\n\noxlint@${oxlint}:\n  version "${oxlint}"\n  integrity sha512-ox-${oxlint}\n\nqs@^6.16.0:\n  version "${qs}"\n  integrity sha512-qs-${qs}\n`,
-  };
-}
-
-export function monorepoFiles({ coreHasSemver = false, minimist = '1.2.7', oxlint, patchTag, semver }) {
-  const devDependencies = { '@anolilab/multi-semantic-release': '4.6.9', oxlint, semver };
+export function monorepoFiles({ minimist = '1.2.7', oxlint = '1.0.0', patchTag = 'v1' } = {}) {
+  const devDependencies = { '@anolilab/multi-semantic-release': '4.6.9', oxlint };
   const patchedDependencies = { 'semver@7.8.0': 'patches/semver@7.8.0.patch' };
-  const coreDeps = coreHasSemver ? { dependencies: { semver: `^${semver}` } } : {};
   return {
     '.releaserc.json': releasercJson('@willbooster/wb'),
     'bun.lock': makeBunLock({
@@ -102,7 +55,7 @@ export function monorepoFiles({ coreHasSemver = false, minimist = '1.2.7', oxlin
         '': { name: 'monorepo-root', devDependencies },
         'packages/cfg': { name: '@scope/cfg' },
         'packages/cli': { name: '@scope/cli', dependencies: { '@scope/core': 'workspace:*', semver: '^7.8.0' } },
-        'packages/core': { name: '@scope/core', ...coreDeps },
+        'packages/core': { name: '@scope/core' },
         'packages/util': { name: '@scope/util', dependencies: { minimist: '^1.2.0' } },
       },
       packages: {
@@ -110,7 +63,7 @@ export function monorepoFiles({ coreHasSemver = false, minimist = '1.2.7', oxlin
         '@scope/core': ['@scope/core@workspace:packages/core'],
         minimist: [`minimist@${minimist}`, '', {}, `sha512-mm-${minimist}`],
         oxlint: [`oxlint@${oxlint}`, '', {}, `sha512-ox-${oxlint}`],
-        semver: [`semver@${semver}`, '', {}, `sha512-sv-${semver}`],
+        semver: ['semver@7.8.0', '', {}, 'sha512-sv-7.8.0'],
       },
     }),
     'package.json': JSON.stringify({
@@ -127,14 +80,14 @@ export function monorepoFiles({ coreHasSemver = false, minimist = '1.2.7', oxlin
       scripts: { build: 'build-ts app' },
       dependencies: { '@scope/core': 'workspace:*', semver: '^7.8.0' },
     }),
-    'packages/core/package.json': JSON.stringify({ name: '@scope/core', private: true, ...coreDeps }),
+    'packages/core/package.json': JSON.stringify({ name: '@scope/core', private: true }),
     'packages/util/package.json': JSON.stringify({ name: '@scope/util', dependencies: { minimist: '^1.2.0' } }),
     'patches/semver@7.8.0.patch': `--- a/index.js\n+++ b/index.js\n@@ -1 +1 @@\n-v0\n+${patchTag}\n`,
   };
 }
 
-export function releasercJson(publishPlugin) {
-  return JSON.stringify({ plugins: [['@semantic-release/commit-analyzer', analyzerOptions], publishPlugin] });
+export function releasercJson(publishPlugin, extra = {}) {
+  return JSON.stringify({ ...extra, plugins: [['@semantic-release/commit-analyzer', analyzerOptions], publishPlugin] });
 }
 
 export function makeBunLock({ packages, patchedDependencies, workspaces }) {

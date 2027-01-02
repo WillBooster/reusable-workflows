@@ -2,7 +2,7 @@ name: Configure release rules
 description: >-
   Configure semantic-release and multi-semantic-release so release-branch and manual runs release
   every unreleased commit as at least a patch, and default-branch runs release dependency updates
-  that affect deployed services or shipped package artifacts.
+  while skipping dev-only updates in grammar repositories.
 inputs:
   force-all:
     description: "'true' when every unreleased commit must release at least a patch."

@@ -135,9 +135,7 @@ function loadReleaseConfig(dir, manifest) {
     if (!fs.existsSync(fullPath)) continue;
     if (format === 'code') {
       const loaded = tryLoadCodeFile(path.resolve(fullPath));
-      const resolved = isPlainObject(loaded)
-        ? resolveEffectiveConfig(loaded, path.dirname(fullPath))
-        : { effective: {} };
+      const resolved = isPlainObject(loaded) ? resolveEffectiveConfig(loaded, dir) : { effective: {} };
       return {
         dir,
         effective: resolved.effective,
@@ -159,7 +157,7 @@ function buildResolvedConfig(dir, manifest, baseKind, filePath, raw) {
   if (!isPlainObject(raw)) {
     return { dir, effective: {}, kind: 'unsupported', label: filePath, manifest, path: filePath, raw: {} };
   }
-  const resolved = resolveEffectiveConfig(raw, path.dirname(filePath));
+  const resolved = resolveEffectiveConfig(raw, dir);
   return {
     dir,
     effective: resolved.effective,
@@ -171,7 +169,7 @@ function buildResolvedConfig(dir, manifest, baseKind, filePath, raw) {
   };
 }
 
-function resolveEffectiveConfig(rawConfig, baseDir, seen = new Set()) {
+function resolveEffectiveConfig(rawConfig, workingDir, seen = new Set()) {
   if (rawConfig.extends === undefined) {
     const ok = rawConfig.plugins === undefined || isSerializablePlugins(rawConfig.plugins);
     return { effective: rawConfig, ok };
@@ -179,7 +177,7 @@ function resolveEffectiveConfig(rawConfig, baseDir, seen = new Set()) {
   const specs = Array.isArray(rawConfig.extends) ? rawConfig.extends : [rawConfig.extends];
   let merged = {};
   for (const spec of specs) {
-    const ext = typeof spec === 'string' ? loadExtendedConfig(baseDir, spec, seen) : { ok: false };
+    const ext = typeof spec === 'string' ? loadExtendedConfig(workingDir, spec, seen) : { ok: false };
     if (!ext.ok) return { effective: { ...merged, ...rawConfig }, ok: false };
     merged = { ...merged, ...ext.effective };
   }
@@ -188,22 +186,22 @@ function resolveEffectiveConfig(rawConfig, baseDir, seen = new Set()) {
   return { effective, ok };
 }
 
-function loadExtendedConfig(baseDir, spec, seen) {
-  const req = createRequire(path.resolve(baseDir, MANIFEST_FILE));
-  const target = resolveExtendPath(req, baseDir, spec);
+function loadExtendedConfig(workingDir, spec, seen) {
+  const req = createRequire(path.resolve(workingDir, MANIFEST_FILE));
+  const target = resolveExtendPath(req, workingDir, spec);
   if (!target || seen.has(target)) return { ok: false };
   const loaded = loadAnyConfigFile(req, target);
   if (!isPlainObject(loaded)) return { ok: false };
   const nextSeen = new Set(seen);
   nextSeen.add(target);
-  return resolveEffectiveConfig(loaded, path.dirname(target), nextSeen);
+  return resolveEffectiveConfig(loaded, workingDir, nextSeen);
 }
 
-function resolveExtendPath(req, baseDir, spec) {
+function resolveExtendPath(req, workingDir, spec) {
   try {
     return req.resolve(spec);
   } catch {
-    const direct = path.resolve(baseDir, spec);
+    const direct = path.resolve(workingDir, spec);
     return ['', '.json', '.yml', '.yaml'].map((ext) => `${direct}${ext}`).find((file) => fs.existsSync(file));
   }
 }

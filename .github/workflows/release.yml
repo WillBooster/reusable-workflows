@@ -477,8 +477,8 @@ jobs:
           FILE_PATH_1: ${{ inputs.file_path_1 }}
       # A push to `release` and a manual run each ask for a release of everything unreleased; a run that a release
       # itself dispatches to continue after a pending one is no such request. On a push or continuation dispatch on the
-      # default branch, `chore(deps*)` and `build(deps*)` commits also release a patch when the caller deploys a service
-      # or when the shipped or bundled dependencies of a published package changed since its last release tag.
+      # default branch, `chore(deps*)` and `build(deps*)` commits also release at least a patch, except in grammar
+      # repositories whose published manifest dependencies and crate dependencies did not change since the last tag.
       - if: ${{ steps.stale-check.outputs.stale != 'true' && (github.ref == 'refs/heads/release' || (github.event_name == 'workflow_dispatch' && github.actor != 'github-actions[bot]') || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.event.repository.default_branch && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))) }}
         id: release-rules
         name: Make unreleased commits or runtime dependency updates release at least a patch
