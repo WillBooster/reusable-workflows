@@ -38,6 +38,7 @@ const repairRuns = {
   'a merged repair': push(`${high} (#1)`),
   'a merged revert': push(`${revert} (#2)`),
   'a release of a repair': release([[high, app]]),
+  "a release that ends with an agent's repair": release([['fix(deps): pin zod to 4.6.6', app]]),
   'a release of a repair that ends with other changes': release([
     [high, app],
     [low, app],
@@ -49,7 +50,11 @@ const ordinaryRuns = {
   "another person's release": release([[high, app]], 'somebody'),
   "the App's release without a repair": release([
     ['chore(deps): update dependency zod', 'renovate[bot]'],
-    ['fix: retry a busy service', 'somebody'],
+    ['fix: retry a busy service', app],
+  ]),
+  "the App's release of a medium or low repair": release([[low, app]]),
+  "the App's release with its change of Renovate's settings": release([
+    ['chore(deps): exclude zod 4.6.5 from Renovate', app],
   ]),
   "another author's change that the App merges": push('chore(deps): update dependency zod', app, 'renovate[bot]'),
   'a run that the App dispatches': { ...enabled, actor: app, event_name: 'workflow_dispatch', ref_name: 'main' },
