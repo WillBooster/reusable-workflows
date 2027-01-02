@@ -141,7 +141,7 @@ for (const file of fs.readdirSync('.github/workflows').filter((name) => name.end
       }
       if ('cpu_arch' in defaults) {
         const labels = evaluate(true, { cpu_arch: 'ARM64' }, pullRequest(high));
-        assert.ok(labels.includes('ARM64') && labels.includes('self-hosted'), `${file}:${name} ignores cpu_arch`);
+        assert.deepEqual(labels, ['self-hosted', defaults.ci_label, 'ARM64'], `${file}:${name} ignores cpu_arch`);
       }
       const preferred = releaseWorkflows.has(file) ? { ...repairRuns, ...releaseRuns } : repairRuns;
       for (const [description, context] of Object.entries(preferred)) {
