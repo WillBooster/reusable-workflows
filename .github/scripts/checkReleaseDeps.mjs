@@ -259,8 +259,13 @@ await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
 });
 
 await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
-  await commitFiles('feat: initial github-only service with default commit-analyzer', {
-    '.releaserc.json': JSON.stringify({ plugins: ['@semantic-release/commit-analyzer', '@semantic-release/github'] }),
+  await commitFiles('feat: initial github-only service with default commit-analyzer custom noteKeywords', {
+    '.releaserc.json': JSON.stringify({
+      plugins: [
+        ['@semantic-release/commit-analyzer', { parserOpts: { noteKeywords: ['BREAKING'] } }],
+        '@semantic-release/github',
+      ],
+    }),
     'package.json': JSON.stringify({ name: 'web-service', private: true }),
   });
   tag('v1.0.0');
@@ -269,6 +274,7 @@ await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
   const updated = await readJson(cwd, '.releaserc.json');
   assert.equal(updated.plugins.length, 3);
   assert.ok(updated.plugins[0][1].parserOpts.breakingHeaderPattern);
+  assert.deepEqual(updated.plugins[0][1].parserOpts.noteKeywords, ['BREAKING']);
 });
 
 // 5. multi-semantic-release monorepo: routes rootFiles (including changed patch paths) exclusively to affected workspaces,
@@ -306,6 +312,7 @@ await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
   const patchRootFiles = (await readJson(cwd, 'package.json'))['multi-release'].rootFiles;
   assert.deepEqual(patchRootFiles.packages, ['@scope/cli']);
   assert.ok(patchRootFiles.files.includes('patches/semver@7.8.0.patch'));
+  tag('@scope/cli@1.0.1');
 
   await commitFiles(
     'chore(deps): lock file maintenance',
@@ -406,7 +413,7 @@ function yarnLibFiles({ berry = false, oxlint, qs }) {
 
 function monorepoFiles({ oxlint, patchTag, semver }) {
   const devDependencies = { '@anolilab/multi-semantic-release': '4.6.9', oxlint };
-  const patchedDependencies = { [`semver@${semver}`]: 'patches/semver@7.8.0.patch' };
+  const patchedDependencies = { 'semver@7.8.0': 'patches/semver@7.8.0.patch' };
   return {
     'bun.lock': makeBunLock({
       patchedDependencies,
@@ -441,6 +448,7 @@ function evaluateWorkflowExpr(
   rawExpr,
   { actor = 'renovate[bot]', defaultBranch = 'main', eventName = 'push', ref = 'refs/heads/main', stale = '' } = {}
 ) {
+  assert.equal(typeof rawExpr, 'string', 'Expected workflow expression string');
   const context = JSON.parse(
     JSON.stringify({
       github: {
@@ -453,7 +461,9 @@ function evaluateWorkflowExpr(
     }),
     data.reviver
   );
-  const { tokens } = new Lexer(rawExpr.trim().slice(3, -2)).lex();
+  const trimmed = rawExpr.trim();
+  const inner = trimmed.startsWith('${{') && trimmed.endsWith('}}') ? trimmed.slice(3, -2).trim() : trimmed;
+  const { tokens } = new Lexer(inner).lex();
   const expression = new Parser(tokens, ['github', 'steps'], []).parse();
   return JSON.parse(JSON.stringify(new Evaluator(expression, context).evaluate(), data.replacer));
 }
@@ -486,7 +496,7 @@ async function withRepo(fn) {
     } = {}) => {
       const ctx = { actor, defaultBranch, eventName, ref };
       assert.equal(evaluatesStepIf(ctx), true, `Expected release-rules step to run for ${JSON.stringify(ctx)}`);
-      const forceAll = Boolean(evaluateWorkflowExpr(rulesStep.env.FORCE_ALL, ctx));
+      const forceAll = Boolean(evaluateWorkflowExpr(rulesStep.env?.FORCE_ALL, ctx));
       return runBash(
         cwd,
         rulesStep.run.replace("${{ steps.env-info.outputs.runner == 'bun' && 'bun' || 'node' }}", runner),
@@ -511,6 +521,7 @@ async function withRepo(fn) {
 
 function runChecked(cwd, cmd, args, extraEnv = {}) {
   const result = spawnSync(cmd, args, { cwd, encoding: 'utf8', env: { ...isolatedEnv, ...extraEnv } });
+  if (result.error) throw result.error;
   assert.equal(result.status, 0, result.stdout + result.stderr);
   return result.stdout.trim();
 }
@@ -521,6 +532,7 @@ function runBash(cwd, script, extraEnv = {}) {
     encoding: 'utf8',
     env: { ...isolatedEnv, ...extraEnv },
   });
+  if (result.error) throw result.error;
   assert.equal(result.status, 0, result.stdout + result.stderr);
   return result.stdout;
 }

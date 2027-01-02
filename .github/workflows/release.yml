@@ -539,12 +539,12 @@ jobs:
           function addAnalyzer(releaseRules) {
           const an = `${SR}commit-analyzer`, list = relCfg.plugins ?? [an, `${SR}release-notes-generator`, `${SR}npm`, `${SR}github`], opts = list.map((p) => [p].flat()).find(([n]) => n === an)?.[1];
           const hasBrk = opts?.preset === "conventionalcommits" || Boolean(opts?.parserOpts?.breakingHeaderPattern);
-          if (!hasBrk && !((!opts?.preset || opts.preset === "angular") && !opts?.parserOpts)) {
+          if (!hasBrk && !((!opts?.preset || opts.preset === "angular") && !opts?.parserOpts?.headerPattern)) {
           console.log(`::warning::No analyzer options in ${inPkg ? PJ : RC} say how to parse breaking headers, so the commits of this release follow only the rules of the repository.`);
           return;
           }
           const pat = "^(\\w*)(?:\\(((?:(?!\\)!?: ).)*)\\))?";
-          const parserOpts = hasBrk ? opts.parserOpts : { headerPattern: `${pat}!?: (.*)$`, breakingHeaderPattern: `${pat}!: (.*)$`, noteKeywords: ["BREAKING CHANGE", "BREAKING-CHANGE"] };
+          const parserOpts = hasBrk ? opts.parserOpts : { headerPattern: `${pat}!?: (.*)$`, breakingHeaderPattern: `${pat}!: (.*)$`, noteKeywords: ["BREAKING CHANGE", "BREAKING-CHANGE"], ...opts?.parserOpts };
           relCfg.plugins = [[an, { ...opts, ...(parserOpts ? { parserOpts } : {}), releaseRules }], ...list];
           jWrite(inPkg ? PJ : RC, inPkg ? { ...manifest, release: relCfg } : relCfg);
           }
