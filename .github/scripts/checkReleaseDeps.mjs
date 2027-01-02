@@ -6,7 +6,7 @@ import path from 'node:path';
 
 import { data, Evaluator, Lexer, Parser } from '@actions/expressions';
 
-import { grammarFiles, makeBunLock, monorepoFiles, releasercJson } from './releaseDepsFixtures.mjs';
+import { grammarFiles, makeBunLock, monorepoFiles, releasercJson, wsCrateFiles } from './releaseDepsFixtures.mjs';
 
 const require = createRequire(import.meta.url);
 const actionDir = path.resolve('.github/actions/configure-release-rules');
@@ -97,7 +97,7 @@ for (const ctx of [
 //    and explicit `trigger_deploy_workflow`, and filters prerelease tags by active branch rules.
 await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
   const grammarRc = releasercJson(['@willbooster/wb/release-plugin', { crate: 'example-grammar', pkgRoot: '.' }], {
-    branches: ['main'],
+    branches: 'main',
   });
   const baseGrammar = {
     cc: '1.1.0',
@@ -118,7 +118,11 @@ await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
     runtime: '1.1.0',
     testHelper: '2.0',
   };
-  await commitFiles('chore(deps): update dev tools and overrides [security]', grammarFiles(devUpdated));
+  const devUpdatedFiles = grammarFiles(devUpdated);
+  await commitFiles('chore(deps): update dev tools and overrides [security]', {
+    ...devUpdatedFiles,
+    'Cargo.toml': `${devUpdatedFiles['Cargo.toml']}\n[target."cfg(windows)".dev-dependencies]\nwindows-sys = "0.59"\n`,
+  });
   runRulesStep({ actor: 'github-actions[bot]', eventName: 'workflow_dispatch' });
   assert.equal((await readJson(cwd, '.releaserc.json')).plugins.length, 2);
 
@@ -138,39 +142,43 @@ await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
 });
 
 await withRepo(async ({ commitFiles, cwd, git, runRulesStep, tag }) => {
-  const wsCrateFiles = (langVer, oxlintVer = '1.0.0') => ({
-    '.gitignore': '.tmp/\n',
-    '.releaserc.json': releasercJson(
-      ['@willbooster/wb/release-plugin', { crate: 'nested-crate', pkgRoot: '.tmp/pkg' }],
-      { branches: [{ name: 'main', prerelease: 'beta' }] }
-    ),
-    'Cargo.toml': `[workspace]\nmembers = ["lib", "crates/cli"]\n[workspace.dependencies]\nclap_complete = "4.5.0"\ntree-sitter-language = "${langVer}"\n`,
-    'crates/cli/Cargo.toml':
-      '[package]\nname = "cli"\nversion = "0.0.0"\npublish = false\n[dependencies]\nclap_complete.workspace = true\n',
-    'lib/Cargo.toml':
-      '[package]\nname = "nested-crate"\nversion = "0.0.0"\n[dependencies]\ntree-sitter-language.workspace = true\n',
-    'package.json': JSON.stringify({ name: 'ws-grammar', devDependencies: { oxlint: oxlintVer } }),
-  });
   const remoteDir = await fs.mkdtemp(path.resolve('.tmp/release-notes-remote-'));
   try {
     runChecked(remoteDir, 'git', ['init', '--bare', '--quiet']);
     git('remote', 'add', 'origin', remoteDir);
-    await commitFiles('feat: older stable baseline', wsCrateFiles('0.0.9'));
+    await commitFiles('feat: older stable baseline', wsCrateFiles([]));
     tag('v1.0.0');
-    await commitFiles('feat: beta prerelease baseline', wsCrateFiles('0.1.0'));
-    tag('v1.1.0-beta.1');
-    git('notes', '--ref=semantic-release-v1.1.0-beta.1', 'add', '-m', '{"channels":["main"]}', 'v1.1.0-beta.1');
-    git('push', '--quiet', 'origin', 'refs/notes/semantic-release-v1.1.0-beta.1');
+    await commitFiles('feat: beta prerelease baseline', wsCrateFiles(['ws-a']));
+    pushChannelTag(git, 'v1.1.0-beta.1');
     git('update-ref', '-d', 'refs/notes/semantic-release-v1.1.0-beta.1');
     tag('v1.2.0-alpha.1');
-    await commitFiles('chore(deps): bump oxlint with untracked pkgRoot', wsCrateFiles('0.1.0', '1.1.0'));
+    await commitFiles(
+      'chore(deps): bump oxlint with untracked pkgRoot',
+      wsCrateFiles(['ws-a'], { oxlintVer: '1.1.0' })
+    );
     tag('v1.1.5-beta.2');
     await fs.mkdir(path.join(cwd, '.tmp/pkg'), { recursive: true });
     await fs.writeFile(path.join(cwd, '.tmp/pkg/package.json'), JSON.stringify({ name: 'ws-grammar' }));
     runRulesStep({ runner: 'node' });
     assert.equal((await readJson(cwd, '.releaserc.json')).plugins.length, 2);
 
-    await commitFiles('chore(deps): bump workspace crate dependency', wsCrateFiles('0.2.0', '1.1.0'));
+    await commitFiles(
+      'chore(deps): bump workspace crate dependency features',
+      wsCrateFiles(['ws-a', 'ws-b'], { oxlintVer: '1.1.0' })
+    );
+    runRulesStep({ runner: 'node' });
+    assert.equal((await readJson(cwd, '.releaserc.json')).plugins.length, 3);
+
+    git('rm', '--quiet', 'tree-sitter.json');
+    await commitFiles(
+      'feat: runtime crate baseline without tree-sitter.json',
+      wsCrateFiles(['ws-a', 'ws-b'], { clapVer: '4.5.1', grammar: false, oxlintVer: '1.1.0' })
+    );
+    pushChannelTag(git, 'v1.1.6-beta.1');
+    await commitFiles(
+      'chore(deps): bump cli dependency in non-grammar crate repo',
+      wsCrateFiles(['ws-a', 'ws-b'], { clapVer: '4.5.2', grammar: false, oxlintVer: '1.1.0' })
+    );
     runRulesStep({ runner: 'node' });
     assert.equal((await readJson(cwd, '.releaserc.json')).plugins.length, 3);
   } finally {
@@ -212,20 +220,32 @@ await withRepo(async ({ commitFiles, cwd, runBuildStep, runReleaseStep, runRules
 });
 
 await withRepo(async ({ commitFiles, cwd, runReleaseStep, runRulesStep, tag }) => {
-  await commitFiles('feat: nested .config/releaserc.json with root extends and decoy', {
-    '.config/releaserc.json': JSON.stringify({ extends: './shared-release.cjs' }),
+  await commitFiles('feat: nested .config/releaserc.json with conditional ESM extends, extensionless .cjs, and decoy', {
+    '.config/releaserc.json': JSON.stringify({ extends: ['./shared-release', 'cond-share'] }),
     '.config/shared-release.cjs':
       'module.exports = { plugins: ["@semantic-release/commit-analyzer", "@semantic-release/npm"] };\n',
     'package.json': JSON.stringify({ name: 'extended-service', private: true }),
-    'shared-release.cjs':
-      'module.exports = { branches: ["main"], plugins: ["@semantic-release/commit-analyzer", "@semantic-release/github"] };\n',
+    'shared-release.cjs': 'module.exports = { branches: ["main"] };\n',
   });
+  await fs.mkdir(path.join(cwd, 'node_modules/cond-share'), { recursive: true });
+  await fs.writeFile(
+    path.join(cwd, 'node_modules/cond-share/package.json'),
+    JSON.stringify({ name: 'cond-share', exports: { import: './esm.mjs', require: './cjs.cjs' } })
+  );
+  await fs.writeFile(
+    path.join(cwd, 'node_modules/cond-share/esm.mjs'),
+    'export default { plugins: ["@semantic-release/commit-analyzer", "@semantic-release/github"] };\n'
+  );
+  await fs.writeFile(
+    path.join(cwd, 'node_modules/cond-share/cjs.cjs'),
+    'module.exports = { plugins: ["@semantic-release/commit-analyzer", "@semantic-release/npm"] };\n'
+  );
   tag('v1.0.0');
   await commitFiles('build(deps): update container digest', { Dockerfile: 'FROM oven/bun:1.5.1\n' });
-  runRulesStep();
+  runRulesStep({ runner: 'node' });
   await assert.rejects(fs.access(path.join(cwd, '.releaserc.json')));
   const updated = await readJson(cwd, '.config/releaserc.json');
-  assert.equal(updated.extends, './shared-release.cjs');
+  assert.deepEqual(updated.extends, ['./shared-release', 'cond-share']);
   assert.equal(updated.plugins.length, 3);
   assert.equal(updated.plugins.includes('@semantic-release/npm'), false);
   assert.equal(await runReleaseStep(), 'ran-fallback-semantic-release\n');
@@ -238,7 +258,7 @@ await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
     'shared.json': '{"v":1}\n',
     ...monorepoFiles({ minimist: '1.2.7', oxlint: '1.0.0', patchTag: 'v1' }),
   });
-  for (const pkgName of ['cfg', 'cli', 'util']) tag(`@scope/${pkgName}@1.0.0`);
+  for (const tagName of ['v1.0.0', '@scope/cli@1.0.0', '@scope/util@1.0.0']) tag(tagName);
 
   await commitFiles('docs: bump shared.json for cfg', { 'shared.json': '{"v":2}\n' });
   await commitFiles('chore(deps)!: breaking cfg-only tooling update', {
@@ -252,6 +272,7 @@ await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
   runRulesStep();
   assert.deepEqual((await readJson(cwd, 'package.json'))['multi-release'], {
     rootFiles: { files: ['shared.json'], packages: ['@scope/cfg'], release: 'major' },
+    tagFormat: "${name === '@scope/cfg' ? 'v' : name + '@'}${version}",
   });
   const patchAnalyze = await loadWorkspacePlugin(cwd);
   assert.deepEqual(
@@ -260,7 +281,14 @@ await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
   );
   assert.equal(patchAnalyze('packages/cli').notes.includes('packages/cfg/package.json'), false);
   assert.match(patchAnalyze('packages/cli').notes, /patches\/semver@7\.8\.0\.patch/u);
-  for (const pkgName of ['cfg', 'cli', 'util']) tag(`@scope/${pkgName}@2.0.0`);
+  for (const tagName of ['v2.0.0', '@scope/cli@2.0.0', '@scope/util@2.0.0']) tag(tagName);
+
+  await commitFiles('docs: readme only after expression tags', {
+    '.releaserc.json': releasercJson('@willbooster/wb'),
+    'README.md': 'updated\n',
+  });
+  runRulesStep();
+  assert.equal((await readJson(cwd, '.releaserc.json')).plugins.length, 2);
 
   await commitFiles('chore(deps): lock file maintenance', {
     ...monorepoFiles({ minimist: '1.2.8', oxlint: '1.0.0', patchTag: 'v2' }),
@@ -276,6 +304,12 @@ await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
 });
 
 console.log('Checked default-branch and forced dependency patch release rules.');
+
+function pushChannelTag(git, tagName) {
+  git('tag', tagName);
+  git('notes', `--ref=semantic-release-${tagName}`, 'add', '-m', '{"channels":["main"]}', tagName);
+  git('push', '--quiet', 'origin', `refs/notes/semantic-release-${tagName}`);
+}
 
 async function loadWorkspacePlugin(cwd) {
   const [pluginPath, pluginCfg] = (await readJson(cwd, '.releaserc.json')).plugins[0];

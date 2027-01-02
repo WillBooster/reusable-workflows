@@ -41,6 +41,24 @@ export function grammarFiles({ cc, copiedGrammar, crossSpawn, lang, oxlint, runt
       peerDependencies: { runtime: '>=1.0.0' },
       overrides: { 'cross-spawn': crossSpawn },
     }),
+    'tree-sitter.json': '{}\n',
+  };
+}
+
+export function wsCrateFiles(wsFeatures, { clapVer = '4.5.0', grammar = true, oxlintVer = '1.0.0' } = {}) {
+  return {
+    '.gitignore': '.tmp/\n',
+    '.releaserc.json': releasercJson(
+      ['@willbooster/wb/release-plugin', { crate: 'nested-crate', pkgRoot: '.tmp/pkg' }],
+      { branches: { name: 'main', prerelease: 'beta' } }
+    ),
+    'Cargo.toml': `[workspace]\nmembers = ["lib", "crates/cli"]\n[workspace.dependencies]\nclap_complete = "${clapVer}"\ntree-sitter-language = { version = "0.1.0", features = ${JSON.stringify(wsFeatures)} }\n`,
+    'crates/cli/Cargo.toml':
+      '[package]\nname = "cli"\nversion = "0.0.0"\npublish = false\n[dependencies]\nclap_complete.workspace = true\n',
+    'lib/Cargo.toml':
+      '[package]\nname = "nested-crate"\nversion = "0.0.0"\n[dependencies]\ntree-sitter-language = { workspace = true, features = ["member-feat"] }\n',
+    'package.json': JSON.stringify({ name: 'ws-grammar', devDependencies: { oxlint: oxlintVer } }),
+    ...(grammar ? { 'tree-sitter.json': '{}\n' } : {}),
   };
 }
 
@@ -69,7 +87,10 @@ export function monorepoFiles({ minimist = '1.2.7', oxlint = '1.0.0', patchTag =
     'package.json': JSON.stringify({
       name: 'monorepo-root',
       private: true,
-      'multi-release': { rootFiles: { files: ['shared.json'], packages: ['@scope/cfg'], release: 'major' } },
+      'multi-release': {
+        rootFiles: { files: ['shared.json'], packages: ['@scope/cfg'], release: 'major' },
+        tagFormat: "${name === '@scope/cfg' ? 'v' : name + '@'}${version}",
+      },
       patchedDependencies,
       workspaces: ['packages/*'],
       devDependencies,

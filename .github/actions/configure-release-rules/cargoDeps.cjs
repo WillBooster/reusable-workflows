@@ -50,29 +50,40 @@ function findNearestCargoWorkspaceFile(state, ref, fromFile) {
 }
 
 function cargoShippedFields(cargo, wsDeps) {
-  const targets = Object.fromEntries(
-    Object.entries(cargo?.target ?? {}).map(([key, val]) => [
-      key,
-      [normalizeCargoDepMap(val?.['build-dependencies'], wsDeps), normalizeCargoDepMap(val?.dependencies, wsDeps)],
-    ])
-  );
+  const targets = {};
+  for (const [key, val] of Object.entries(cargo?.target ?? {})) {
+    const buildDeps = normalizeCargoDepMap(val?.['build-dependencies'], wsDeps);
+    const runDeps = normalizeCargoDepMap(val?.dependencies, wsDeps);
+    if (buildDeps || runDeps) targets[key] = [buildDeps, runDeps];
+  }
   return stableStringify([
     normalizeCargoDepMap(cargo?.['build-dependencies'], wsDeps),
     normalizeCargoDepMap(cargo?.dependencies, wsDeps),
-    targets,
+    Object.keys(targets).length > 0 ? targets : undefined,
   ]);
 }
 
 function normalizeCargoDepMap(depMap, wsDeps) {
   if (!depMap || typeof depMap !== 'object') return undefined;
-  return Object.fromEntries(
-    Object.entries(depMap).map(([name, spec]) => {
-      if (spec && typeof spec === 'object' && spec.workspace === true) {
-        const base = wsDeps?.[name];
-        const { workspace: _w, ...rest } = spec;
-        return [name, { ...(typeof base === 'string' ? { version: base } : base), ...rest }];
-      }
-      return [name, spec];
-    })
-  );
+  const entries = Object.entries(depMap);
+  if (entries.length === 0) return undefined;
+  return Object.fromEntries(entries.map(([name, spec]) => [name, normalizeCargoDepSpec(spec, wsDeps?.[name])]));
+}
+
+function normalizeCargoDepSpec(spec, inherited) {
+  if (!spec || typeof spec !== 'object') return spec;
+  if (spec.workspace !== true) return normalizeFeatureOrder(spec);
+  const baseObj = typeof inherited === 'string' ? { version: inherited } : { ...inherited };
+  const { workspace: _w, ...memberObj } = spec;
+  const combinedFeatures = [...new Set([...(baseObj.features ?? []), ...(memberObj.features ?? [])])].sort();
+  const merged = { ...baseObj, ...memberObj };
+  if (Array.isArray(baseObj.features) || Array.isArray(memberObj.features)) {
+    merged.features = combinedFeatures;
+  }
+  return merged;
+}
+
+function normalizeFeatureOrder(specObj) {
+  if (!Array.isArray(specObj.features)) return specObj;
+  return { ...specObj, features: [...new Set(specObj.features)].sort() };
 }

@@ -1,5 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
 
 const { publishedCrateDiff } = require('./cargoDeps.cjs');
 const {
@@ -42,6 +43,8 @@ const DEFAULT_BRANCHES = [
   { name: 'beta', prerelease: true },
   { name: 'alpha', prerelease: true },
 ];
+
+const TREE_SITTER_JSON = 'tree-sitter.json';
 
 main();
 
@@ -121,7 +124,7 @@ function resolveActiveBranch(configuredBranches) {
   const refName = envRef.startsWith('refs/heads/')
     ? envRef.slice('refs/heads/'.length)
     : runMust('git', ['rev-parse', '--abbrev-ref', 'HEAD']).trim();
-  const entries = (Array.isArray(configuredBranches) ? configuredBranches : DEFAULT_BRANCHES).map((item) =>
+  const entries = (configuredBranches === undefined ? DEFAULT_BRANCHES : [configuredBranches].flat()).map((item) =>
     typeof item === 'string' ? { name: item } : item
   );
   const entry = entries.find((item) => typeof item?.name === 'string' && matchesBranchPattern(item.name, refName));
@@ -227,10 +230,22 @@ function evaluateWorkspaceDepRelease(state, settings, dir) {
   const ignorePrivate = settings?.ignorePrivate ?? true;
   const pkg = readJson(manifestPathOf(dir));
   if ((ignorePrivate && pkg.private) || !pkg.name) return undefined;
-  const tagFormat = (settings?.tagFormat ?? '${name}@${version}').replaceAll('${name}', pkg.name);
+  const tagFormat = resolveTagTemplate(settings?.tagFormat ?? '${name}@${version}', pkg.name);
   const lastTag = findLastTag(state, tagFormat);
   const depOutcome = classifyWorkspaceDepCommits(state, dir, lastTag);
   return depOutcome ? { files: depOutcome.files, pkg, release: depOutcome.release } : undefined;
+}
+
+// @anolilab/multi-semantic-release compiles tagFormat via lodash.template, so callers use JS expressions on `name`
+// (e.g. "${name === '@scope/main' ? 'v' : name + '@'}${version}") that literal string replacement cannot match.
+function resolveTagTemplate(rawFormat, packageName) {
+  if (!rawFormat.includes('${')) return rawFormat;
+  const escaped = rawFormat.replaceAll('\\', '\\\\').replaceAll('`', '\\`');
+  try {
+    return String(vm.runInNewContext(`\`${escaped}\``, { name: packageName, version: '${version}' }, { timeout: 100 }));
+  } catch {
+    return rawFormat.replaceAll('${name}', packageName);
+  }
 }
 
 function classifyWorkspaceDepCommits(state, dir, tag) {
@@ -279,7 +294,8 @@ function applySingleDefaultBranch(state, releaseCfg) {
   const lastTag = findLastTag(state, releaseCfg.effective.tagFormat ?? 'v${version}');
   if (readDepCommits(lastTag).length === 0) return;
   const crates = [...new Set(state.publishPlugins.map(([, opts]) => opts?.crate).filter(Boolean))];
-  if (crates.length === 0 || Boolean(process.env.TRIGGER_DEPLOY_WORKFLOW)) {
+  const isGrammarRepo = crates.length > 0 && state.trackedSet.has(TREE_SITTER_JSON);
+  if (!isGrammarRepo || Boolean(process.env.TRIGGER_DEPLOY_WORKFLOW)) {
     prependAnalyzer(releaseCfg, DEP_PATCH_RULES);
     return;
   }

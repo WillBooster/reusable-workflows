@@ -1,16 +1,15 @@
 const fs = require('node:fs');
-const { createRequire } = require('node:module');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 
 const {
-  MANIFEST_FILE,
   RELEASERC_FILE,
-  evalInBun,
   manifestPathOf,
   parseJson,
   parseRcOrYaml,
   parseYaml,
   readText,
+  runCmd,
   writeJson,
 } = require('./shared.cjs');
 
@@ -43,6 +42,27 @@ const SEARCH_PLACES = [
   ['release.config.mjs', 'code'],
   ['release.config.cjs', 'code'],
 ];
+
+const RELATIVE_EXTS = ['', '.js', '.mjs', '.cjs', '.json', '.yml', '.yaml'];
+const CFG_MARKER = '\n__RFL_RELEASE_CFG__:';
+const ESM_LOADER_SCRIPT = `
+const isPlain = (v) => {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
+  const p = Object.getPrototypeOf(v);
+  return p === Object.prototype || p === null;
+};
+const isSer = (v) => {
+  if (v === undefined || v === null || typeof v === 'boolean' || typeof v === 'string') return true;
+  if (typeof v === 'number') return Number.isFinite(v);
+  if (Array.isArray(v)) return v.every(isSer);
+  return isPlain(v) && Object.values(v).every(isSer);
+};
+const mod = await import(process.env.RFL_SPEC);
+const cfg = isPlain(mod?.default) ? mod.default : mod;
+if (!isPlain(cfg)) process.exit(2);
+if (cfg.plugins !== undefined && (!Array.isArray(cfg.plugins) || !isSer(cfg.plugins))) process.exit(2);
+process.stdout.write(${JSON.stringify(CFG_MARKER)} + JSON.stringify(cfg));
+`;
 
 module.exports = {
   DEFAULT_PLUGINS,
@@ -134,7 +154,7 @@ function loadReleaseConfig(dir, manifest) {
     const fullPath = dir === '.' ? relPath : `${dir}/${relPath}`;
     if (!fs.existsSync(fullPath)) continue;
     if (format === 'code') {
-      const loaded = tryLoadCodeFile(path.resolve(fullPath));
+      const loaded = loadCodeModuleEsm(dir, pathToFileURL(path.resolve(fullPath)).href);
       const resolved = isPlainObject(loaded) ? resolveEffectiveConfig(loaded, dir) : { effective: {} };
       return {
         dir,
@@ -187,42 +207,52 @@ function resolveEffectiveConfig(rawConfig, workingDir, seen = new Set()) {
 }
 
 function loadExtendedConfig(workingDir, spec, seen) {
-  const req = createRequire(path.resolve(workingDir, MANIFEST_FILE));
-  const target = resolveExtendPath(req, workingDir, spec);
-  if (!target || seen.has(target)) return { ok: false };
-  const loaded = loadAnyConfigFile(req, target);
+  const isPathSpec =
+    spec === '.' || spec === '..' || spec.startsWith('./') || spec.startsWith('../') || path.isAbsolute(spec);
+  const localFile = isPathSpec ? resolveRelativeShareFile(workingDir, spec) : undefined;
+  if (isPathSpec && !localFile) return { ok: false };
+  const key = localFile ?? `pkg:${path.resolve(workingDir)}:${spec}`;
+  if (seen.has(key)) return { ok: false };
+  const loaded = localFile ? loadLocalShareFile(workingDir, localFile) : loadCodeModuleEsm(workingDir, spec);
   if (!isPlainObject(loaded)) return { ok: false };
   const nextSeen = new Set(seen);
-  nextSeen.add(target);
+  nextSeen.add(key);
   return resolveEffectiveConfig(loaded, workingDir, nextSeen);
 }
 
-function resolveExtendPath(req, workingDir, spec) {
-  try {
-    return req.resolve(spec);
-  } catch {
-    const direct = path.resolve(workingDir, spec);
-    return ['', '.json', '.yml', '.yaml'].map((ext) => `${direct}${ext}`).find((file) => fs.existsSync(file));
+function resolveRelativeShareFile(workingDir, spec) {
+  const direct = path.resolve(workingDir, spec);
+  for (const ext of RELATIVE_EXTS) {
+    const candidate = `${direct}${ext}`;
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return candidate;
   }
+  if (fs.existsSync(direct) && fs.statSync(direct).isDirectory()) {
+    for (const ext of RELATIVE_EXTS.slice(1)) {
+      const idx = path.join(direct, `index${ext}`);
+      if (fs.existsSync(idx) && fs.statSync(idx).isFile()) return idx;
+    }
+  }
+  return undefined;
 }
 
-function loadAnyConfigFile(req, target) {
+function loadLocalShareFile(workingDir, target) {
   if (target.endsWith('.json')) return parseJson(readText(target));
   if (/\.ya?ml$/u.test(target)) return parseYaml(readText(target));
-  return tryLoadCodeFile(target, req);
+  return loadCodeModuleEsm(workingDir, pathToFileURL(target).href);
 }
 
-function tryLoadCodeFile(target, req = createRequire(path.resolve(MANIFEST_FILE))) {
+function loadCodeModuleEsm(workingDir, specifier) {
+  const res = runCmd('node', ['--input-type=module', '-e', ESM_LOADER_SCRIPT], '', {
+    cwd: path.resolve(workingDir),
+    env: { ...process.env, RFL_SPEC: specifier },
+  });
+  if (res.status !== 0 || !res.stdout) return undefined;
+  const idx = res.stdout.lastIndexOf(CFG_MARKER);
+  if (idx < 0) return undefined;
   try {
-    const mod = req(target);
-    return isPlainObject(mod?.default) ? mod.default : mod;
+    return JSON.parse(res.stdout.slice(idx + CFG_MARKER.length));
   } catch {
-    const sub = evalInBun('(await import(d)).default', target);
-    try {
-      return sub.status === 0 && sub.stdout ? JSON.parse(sub.stdout) : undefined;
-    } catch {
-      return undefined;
-    }
+    return undefined;
   }
 }
 

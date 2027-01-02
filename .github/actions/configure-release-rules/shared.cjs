@@ -104,14 +104,14 @@ function gitShow(tagOrRef, filePath, isFullRef = false) {
   return undefined;
 }
 
-function runMust(cmd, args, input) {
-  const res = runCmd(cmd, args, input);
+function runMust(cmd, args, input, opts) {
+  const res = runCmd(cmd, args, input, opts);
   if (res.error || res.status !== 0) throw res.error ?? new Error(res.stderr || `${cmd} failed`);
   return res.stdout;
 }
 
-function runCmd(cmd, args, input) {
-  return spawnSync(cmd, args, { encoding: 'utf8', input, maxBuffer: MAX_BUFFER });
+function runCmd(cmd, args, input, opts = {}) {
+  return spawnSync(cmd, args, { encoding: 'utf8', input, maxBuffer: MAX_BUFFER, ...opts });
 }
 
 function readJson(file) {
