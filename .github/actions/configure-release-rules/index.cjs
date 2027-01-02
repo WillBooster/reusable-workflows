@@ -51,10 +51,11 @@ main();
 function main() {
   if (!fs.existsSync(MANIFEST_FILE)) return;
   const manifest = readJson(MANIFEST_FILE);
-  const releaseCfg = loadReleaseConfig('.', manifest);
+  const forceAll = process.env.FORCE_ALL === 'true';
+  const releaseCfg = loadReleaseConfig('.', manifest, { allowExtendsWithLocalPlugins: forceAll });
   const usesMulti = Boolean(allManifestDeps(manifest)['@anolilab/multi-semantic-release']);
 
-  if (process.env.FORCE_ALL === 'true') {
+  if (forceAll) {
     applyForceAll(manifest, releaseCfg, usesMulti);
     return;
   }
@@ -323,9 +324,11 @@ function grammarManifestChanged(state, dir, tag) {
 
 function grammarShippedFields(pkg, bunLock) {
   const peers = pkg.peerDependencies ?? {};
-  const copiedDevs = Object.entries(pkg.devDependencies ?? {})
-    .filter(([name]) => !Object.hasOwn(peers, name) && /(?:^|\/)tree-sitter-(?!cli$)/u.test(name))
-    .map(([name, ver]) => [name, ver, bunLock?.packages?.[name]?.[0] ?? '']);
+  const copiedDevs = Object.fromEntries(
+    Object.entries(pkg.devDependencies ?? {})
+      .filter(([name]) => !Object.hasOwn(peers, name) && /(?:^|\/)tree-sitter-(?!cli$)/u.test(name))
+      .map(([name, ver]) => [name, [ver, bunLock?.packages?.[name]?.[0] ?? '']])
+  );
   return stableStringify([
     pkg.bundleDependencies,
     pkg.bundledDependencies,

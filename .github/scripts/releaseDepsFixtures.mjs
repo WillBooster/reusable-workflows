@@ -10,7 +10,19 @@ const analyzerOptions = {
   ],
 };
 
-export function grammarFiles({ cc, copiedGrammar, crossSpawn, lang, oxlint, runtime, testHelper }) {
+export function grammarFiles({
+  cc,
+  copiedGrammar,
+  crossSpawn,
+  lang,
+  oxlint,
+  reverseDevs = false,
+  runtime,
+  testHelper,
+}) {
+  const devDependencies = reverseDevs
+    ? { oxlint, runtime, 'tree-sitter-json': '0.24.8', '@willbooster/tree-sitter-base': copiedGrammar }
+    : { '@willbooster/tree-sitter-base': copiedGrammar, 'tree-sitter-json': '0.24.8', oxlint, runtime };
   return {
     'Cargo.lock': `[[package]]\nname = "cc"\nversion = "${cc}"\n`,
     'Cargo.toml': `[package]\nname = "example-grammar"\nversion = "0.0.0"\n[dependencies]\ntree-sitter-language = "${lang}"\n[dev-dependencies]\ntest-helper = "${testHelper}"\n`,
@@ -18,7 +30,11 @@ export function grammarFiles({ cc, copiedGrammar, crossSpawn, lang, oxlint, runt
       workspaces: {
         '': {
           name: 'example-grammar',
-          devDependencies: { '@willbooster/tree-sitter-base': copiedGrammar, oxlint },
+          devDependencies: {
+            '@willbooster/tree-sitter-base': copiedGrammar,
+            oxlint,
+            'tree-sitter-json': '0.24.8',
+          },
           peerDependencies: { runtime: '>=1.0.0' },
         },
       },
@@ -32,12 +48,13 @@ export function grammarFiles({ cc, copiedGrammar, crossSpawn, lang, oxlint, runt
         'cross-spawn': [`cross-spawn@${crossSpawn}`, '', {}, `sha512-cs-${crossSpawn}`],
         oxlint: [`oxlint@${oxlint}`, '', { dependencies: { 'cross-spawn': `^${crossSpawn}` } }, `sha512-ox-${oxlint}`],
         runtime: [`runtime@${runtime}`, '', {}, `sha512-rt-${runtime}`],
+        'tree-sitter-json': ['tree-sitter-json@0.24.8', '', {}, 'sha512-tsj'],
       },
     }),
     'package.json': JSON.stringify({
       name: 'example-grammar',
       scripts: { 'build-wasm': 'script/generate --build-wasm' },
-      devDependencies: { '@willbooster/tree-sitter-base': copiedGrammar, oxlint, runtime },
+      devDependencies,
       peerDependencies: { runtime: '>=1.0.0' },
       overrides: { 'cross-spawn': crossSpawn },
     }),

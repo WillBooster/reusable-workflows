@@ -115,6 +115,7 @@ await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
     cc: '1.2.0',
     crossSpawn: '7.1.1',
     oxlint: '1.1.0',
+    reverseDevs: true,
     runtime: '1.1.0',
     testHelper: '2.0',
   };
@@ -219,44 +220,43 @@ await withRepo(async ({ commitFiles, cwd, runBuildStep, runReleaseStep, runRules
   assert.equal(runBuildStep('npm', false).status, 2);
 });
 
-await withRepo(async ({ commitFiles, cwd, runReleaseStep, runRulesStep, tag }) => {
-  await commitFiles('feat: nested .config/releaserc.json with conditional ESM extends, subpaths, and decoy', {
-    '.config/releaserc.json': JSON.stringify({
-      extends: ['./shared-release', 'sub-share/config', 'cond-share', 'sub-share/dir'],
-    }),
-    '.config/shared-release.cjs':
-      'module.exports = { plugins: ["@semantic-release/commit-analyzer", "@semantic-release/npm"] };\n',
+await withRepo(async ({ commitFiles, cwd, git, runReleaseStep, runRulesStep, tag }) => {
+  await commitFiles('feat: code config and extends refusal on default branch vs forced local plugins', {
     'package.json': JSON.stringify({ name: 'extended-service', private: true }),
-    'shared-release.cjs': 'module.exports = { branches: ["main"] };\n',
+    'release.config.cjs': 'require("node:fs").writeFileSync("ran", "1"); module.exports = { branches: ["main"] };\n',
   });
-  await fs.mkdir(path.join(cwd, 'node_modules/cond-share'), { recursive: true });
-  await fs.writeFile(
-    path.join(cwd, 'node_modules/cond-share/package.json'),
-    JSON.stringify({ name: 'cond-share', exports: { import: './esm.mjs', require: './cjs.cjs' } })
-  );
-  await fs.writeFile(
-    path.join(cwd, 'node_modules/cond-share/esm.mjs'),
-    'export default { plugins: ["@semantic-release/commit-analyzer", "@semantic-release/github"] };\n'
-  );
-  await fs.writeFile(
-    path.join(cwd, 'node_modules/cond-share/cjs.cjs'),
-    'module.exports = { plugins: ["@semantic-release/commit-analyzer", "@semantic-release/npm"] };\n'
-  );
-  await fs.mkdir(path.join(cwd, 'node_modules/sub-share/dir'), { recursive: true });
-  await fs.writeFile(path.join(cwd, 'node_modules/sub-share/package.json'), JSON.stringify({ name: 'sub-share' }));
-  await fs.writeFile(
-    path.join(cwd, 'node_modules/sub-share/config.cjs'),
-    'module.exports = { plugins: ["./overridden-relative.cjs"], tagFormat: "v${version}" };\n'
-  );
-  await fs.writeFile(path.join(cwd, 'node_modules/sub-share/dir/index.cjs'), 'module.exports = { ci: true };\n');
   tag('v1.0.0');
   await commitFiles('build(deps): update container digest', { Dockerfile: 'FROM oven/bun:1.5.1\n' });
-  runRulesStep({ runner: 'node' });
+  const codeOut = runRulesStep({ runner: 'node' });
+  assert.match(codeOut, /Cannot safely augment release configuration in release\.config\.cjs/u);
+  await assert.rejects(fs.access(path.join(cwd, 'ran')));
   await assert.rejects(fs.access(path.join(cwd, '.releaserc.json')));
-  const updated = await readJson(cwd, '.config/releaserc.json');
-  assert.deepEqual(updated.extends, ['./shared-release', 'sub-share/config', 'cond-share', 'sub-share/dir']);
-  assert.equal(updated.plugins.length, 3);
-  assert.equal(updated.plugins.includes('@semantic-release/npm'), false);
+
+  git('rm', '--quiet', 'release.config.cjs');
+  await commitFiles('chore: switch to .config/releaserc.json with extends', {
+    '.config/releaserc.json': JSON.stringify({ extends: './shared-release.cjs' }),
+  });
+  assert.match(
+    runRulesStep({ runner: 'node' }),
+    /Cannot safely augment release configuration in \.config\/releaserc\.json/u
+  );
+  assert.deepEqual(await readJson(cwd, '.config/releaserc.json'), { extends: './shared-release.cjs' });
+
+  await commitFiles('chore: add local plugins alongside extends', {
+    '.config/releaserc.json': JSON.stringify({
+      extends: './shared-release.cjs',
+      plugins: ['@semantic-release/commit-analyzer', '@semantic-release/github'],
+    }),
+  });
+  assert.match(
+    runRulesStep({ runner: 'node' }),
+    /Cannot safely augment release configuration in \.config\/releaserc\.json/u
+  );
+  assert.equal((await readJson(cwd, '.config/releaserc.json')).plugins.length, 2);
+
+  runRulesStep({ eventName: 'push', ref: 'refs/heads/release', runner: 'node' });
+  const forced = await readJson(cwd, '.config/releaserc.json');
+  assert.equal(forced.plugins.length, 3);
   assert.equal(await runReleaseStep(), 'ran-fallback-semantic-release\n');
 });
 
@@ -305,11 +305,15 @@ await withRepo(async ({ commitFiles, cwd, git, runRulesStep, tag }) => {
   runRulesStep();
   assert.equal((await readJson(cwd, '.releaserc.json')).plugins.length, 2);
 
-  await commitFiles(
-    'chore(deps): lock file maintenance',
-    monorepoFiles({ minimist: '1.2.8', oxlint: '1.0.0', patchTag: 'v2' })
-  );
-  runRulesStep();
+  await commitFiles('chore(deps): lock file maintenance', {
+    ...monorepoFiles({ minimist: '1.2.8', oxlint: '1.0.0', patchTag: 'v2' }),
+    'packages/util/.releaserc.json': JSON.stringify({ extends: '../../shared.json', plugins: ['@willbooster/wb'] }),
+  });
+  assert.match(runRulesStep(), /Cannot safely augment release configuration in packages\/util\/\.releaserc\.json/u);
+  assert.deepEqual(await readJson(cwd, 'packages/util/.releaserc.json'), {
+    extends: '../../shared.json',
+    plugins: ['@willbooster/wb'],
+  });
   const lockAnalyze = await loadWorkspacePlugin(cwd);
   assert.deepEqual(
     ['cfg', 'cli', 'util', 'core'].map((n) => lockAnalyze(`packages/${n}`).release),
