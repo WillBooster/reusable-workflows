@@ -40,6 +40,7 @@ const unsuitableInputs = [
   '["self-hosted","Linux","ARM64"]',
   '["self-hosted","wb-ubuntu-1"]',
 ];
+const unsuitableLabels = ['macOS', 'ARM64', 'wb-ubuntu-1'];
 
 let checked = 0;
 for (const file of fs.readdirSync('.github/workflows').filter((name) => name.endsWith('.yml'))) {
@@ -118,6 +119,10 @@ for (const file of fs.readdirSync('.github/workflows').filter((name) => name.end
       }
       for (const runs_on of name === 'pre' ? [] : unsuitableInputs) {
         assert.deepEqual(evaluate(true, { runs_on }, pullRequest(high)), JSON.parse(runs_on), `${file}:${name}`);
+      }
+      for (const ci_label of name !== 'pre' && 'ci_label' in defaults ? unsuitableLabels : []) {
+        const labels = evaluate(true, { ci_label }, pullRequest(high));
+        assert.ok(labels.includes(ci_label) && labels !== 'repair', `${file}:${name} ignores the label ${ci_label}`);
       }
       for (const [description, context] of Object.entries(repairRuns)) {
         for (const runs_on of ['', '["self-hosted","Linux","X64","large"]']) {
