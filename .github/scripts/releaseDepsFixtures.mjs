@@ -79,7 +79,7 @@ export function wsCrateFiles(wsFeatures, { clapVer = '4.5.0', grammar = true, ox
   };
 }
 
-export function monorepoFiles({ minimist = '1.2.7', oxlint = '1.0.0', patchTag = 'v1' } = {}) {
+export function monorepoFiles({ includeDraft = false, minimist = '1.2.7', oxlint = '1.0.0', patchTag = 'v1' } = {}) {
   const devDependencies = { '@anolilab/multi-semantic-release': '4.6.9', oxlint };
   const patchedDependencies = { 'semver@7.8.0': 'patches/semver@7.8.0.patch' };
   return {
@@ -91,6 +91,7 @@ export function monorepoFiles({ minimist = '1.2.7', oxlint = '1.0.0', patchTag =
         'packages/cfg': { name: '@scope/cfg' },
         'packages/cli': { name: '@scope/cli', dependencies: { '@scope/core': 'workspace:*', semver: '^7.8.0' } },
         'packages/core': { name: '@scope/core' },
+        ...(includeDraft ? { 'packages/draft': { name: '@scope/draft' } } : {}),
         'packages/util': { name: '@scope/util', dependencies: { minimist: '^1.2.0' } },
       },
       packages: {

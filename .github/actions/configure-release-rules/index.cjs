@@ -89,11 +89,6 @@ function applyForceAll(manifest, releaseCfg, usesMulti) {
   ]);
 }
 
-function findExternalMultiConfig(settings) {
-  if (settings) return undefined;
-  return fs.readdirSync('.').find((name) => /^(\.multi-releaserc|multi-release\.config\.)/u.test(name));
-}
-
 function createRepoState(manifest, effectiveRelease) {
   const plugins = (effectiveRelease.plugins ?? ['@semantic-release/npm']).map((plugin) => [plugin].flat());
   const publishPlugins = plugins.filter(
@@ -142,15 +137,7 @@ function matchesBranchPattern(pattern, branchName) {
 }
 
 function readSemanticReleaseNotes() {
-  if (runCmd('git', ['remote', 'get-url', 'origin']).status === 0) {
-    runCmd('git', [
-      'fetch',
-      '--quiet',
-      '--force',
-      'origin',
-      '+refs/notes/semantic-release*:refs/notes/semantic-release*',
-    ]);
-  }
+  fetchSemanticReleaseNotes();
   const map = new Map();
   const raw = runMust('git', [
     'log',
@@ -172,6 +159,27 @@ function readSemanticReleaseNotes() {
     }
   }
   return map;
+}
+
+function fetchSemanticReleaseNotes() {
+  if (runCmd('git', ['remote', 'get-url', 'origin']).status !== 0) return;
+  const authArgs = process.env.GITHUB_TOKEN
+    ? [
+        '-c',
+        'credential.helper=',
+        '-c',
+        'credential.helper=!f() { if [ "$1" = get ]; then printf "username=x-access-token\\npassword=%s\\n" "$GITHUB_TOKEN"; fi; }; f',
+      ]
+    : [];
+  const fetchArgs = [
+    ...authArgs,
+    'fetch',
+    '--quiet',
+    '--force',
+    'origin',
+    '+refs/notes/semantic-release*:refs/notes/semantic-release*',
+  ];
+  if (runCmd('git', fetchArgs).status !== 0) runMust('git', fetchArgs);
 }
 
 function tryParseNote(noteText) {
@@ -211,6 +219,13 @@ function workspaceGlobToRegExp(pattern) {
 
 function applyMultiDefaultBranch(state, manifest, releaseCfg) {
   const settings = manifest['multi-release'];
+  const external = findExternalMultiConfig(settings);
+  if (external) {
+    console.log(
+      `::warning::Move the settings in ${external} to "multi-release" in package.json to release packages for dependency updates.`
+    );
+    return;
+  }
   const byDir = {};
   const affected = [];
   for (const dir of state.workspaceDirs) {
@@ -227,12 +242,18 @@ function applyMultiDefaultBranch(state, manifest, releaseCfg) {
   }
 }
 
+function findExternalMultiConfig(settings) {
+  if (settings) return undefined;
+  return fs.readdirSync('.').find((name) => /^(\.multi-releaserc|multi-release\.config\.)/u.test(name));
+}
+
 function evaluateWorkspaceDepRelease(state, settings, dir) {
   const ignorePrivate = settings?.ignorePrivate ?? true;
   const pkg = readJson(manifestPathOf(dir));
   if ((ignorePrivate && pkg.private) || !pkg.name) return undefined;
   const tagFormat = resolveTagTemplate(settings?.tagFormat ?? '${name}@${version}', pkg.name);
   const lastTag = findLastTag(state, tagFormat);
+  if (!lastTag) return undefined;
   const depOutcome = classifyWorkspaceDepCommits(state, dir, lastTag);
   return depOutcome ? { files: depOutcome.files, pkg, release: depOutcome.release } : undefined;
 }
@@ -286,14 +307,13 @@ function resolveOwningWorkspace(workspaceDirs, filePath) {
 
 function applySingleDefaultBranch(state, releaseCfg) {
   const lastTag = findLastTag(state, releaseCfg.effective.tagFormat ?? 'v${version}');
-  if (readDepCommits(lastTag).length === 0) return;
+  if (!lastTag || readDepCommits(lastTag).length === 0) return;
   const crates = [...new Set(state.publishPlugins.map(([, opts]) => opts?.crate).filter(Boolean))];
   const isGrammarRepo = crates.length > 0 && state.trackedSet.has(TREE_SITTER_JSON);
   if (!isGrammarRepo || Boolean(process.env.TRIGGER_DEPLOY_WORKFLOW)) {
     prependAnalyzer(releaseCfg, DEP_PATCH_RULES);
     return;
   }
-  if (!lastTag) return;
   const pkgDirs = resolvePublishedPackageDirs(state);
   const changed =
     crates.some((crate) => publishedCrateChanged(state, crate, lastTag)) ||
@@ -393,8 +413,12 @@ function comparePrereleaseId(idA, idB) {
 }
 
 function readDepCommits(tag) {
-  const range = tag ? `refs/tags/${tag}..HEAD` : 'HEAD';
-  const raw = runMust('git', ['log', '--format=%H%x00%P%x00%s%x00%b%x1e', '--end-of-options', range]);
+  const raw = runMust('git', [
+    'log',
+    '--format=%H%x00%P%x00%s%x00%b%x1e',
+    '--end-of-options',
+    `refs/tags/${tag}..HEAD`,
+  ]);
   const commits = [];
   for (const record of raw.split('\x1e')) {
     const parts = record.trim().split('\x00');

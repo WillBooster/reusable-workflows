@@ -298,17 +298,20 @@ await withRepo(async ({ commitFiles, cwd, git, runRulesStep, tag }) => {
   assert.match(patchAnalyze('packages/cli').notes, /patches\/semver@7\.8\.0\.patch/u);
   for (const tagName of ['v2.0.0', '@scope/cli@2.0.0', '@scope/util@2.0.0']) tag(tagName);
 
-  await commitFiles('docs: readme only after expression tags', {
+  await commitFiles('chore: scaffold untagged draft workspace and util extends config', {
     '.releaserc.json': releasercJson('@willbooster/wb'),
     'README.md': 'updated\n',
+    'bun.lock': monorepoFiles({ includeDraft: true, minimist: '1.2.7', oxlint: '2.0.0', patchTag: 'v2' })['bun.lock'],
+    'packages/draft/package.json': JSON.stringify({ name: '@scope/draft', version: '0.0.0' }),
+    'packages/util/.releaserc.json': JSON.stringify({ extends: '../../shared.json', plugins: ['@willbooster/wb'] }),
   });
   runRulesStep();
   assert.equal((await readJson(cwd, '.releaserc.json')).plugins.length, 2);
 
   await commitFiles('chore(deps): lock file maintenance', {
-    ...monorepoFiles({ minimist: '1.2.8', oxlint: '1.0.0', patchTag: 'v2' }),
-    'packages/util/.releaserc.json': JSON.stringify({ extends: '../../shared.json', plugins: ['@willbooster/wb'] }),
+    'bun.lock': monorepoFiles({ includeDraft: true, minimist: '1.2.8', oxlint: '2.0.0', patchTag: 'v2' })['bun.lock'],
   });
+  assert.equal(git('diff', '--name-only', 'HEAD~1', 'HEAD'), 'bun.lock');
   assert.match(runRulesStep(), /Cannot safely augment release configuration in packages\/util\/\.releaserc\.json/u);
   assert.deepEqual(await readJson(cwd, 'packages/util/.releaserc.json'), {
     extends: '../../shared.json',
@@ -316,8 +319,8 @@ await withRepo(async ({ commitFiles, cwd, git, runRulesStep, tag }) => {
   });
   const lockAnalyze = await loadWorkspacePlugin(cwd);
   assert.deepEqual(
-    ['cfg', 'cli', 'util', 'core'].map((n) => lockAnalyze(`packages/${n}`).release),
-    ['patch', 'patch', 'patch', null]
+    ['cfg', 'cli', 'util', 'core', 'draft'].map((n) => lockAnalyze(`packages/${n}`).release),
+    ['patch', 'patch', 'patch', null, null]
   );
   assert.match(lockAnalyze('packages/util').notes, /bun\.lock/u);
 });
