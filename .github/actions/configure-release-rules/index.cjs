@@ -116,10 +116,10 @@ function createRepoState(manifest, effectiveRelease) {
 }
 
 function resolveActiveBranch(configuredBranches) {
-  const refName =
-    process.env.GITHUB_REF_NAME ||
-    (process.env.GITHUB_REF ?? '').replace(/^refs\/heads\//u, '') ||
-    runMust('git', ['rev-parse', '--abbrev-ref', 'HEAD']).trim();
+  const envRef = process.env.GITHUB_REF ?? '';
+  const refName = envRef.startsWith('refs/heads/')
+    ? envRef.slice('refs/heads/'.length)
+    : runMust('git', ['rev-parse', '--abbrev-ref', 'HEAD']).trim();
   const entries = (Array.isArray(configuredBranches) ? configuredBranches : DEFAULT_BRANCHES).map((item) =>
     typeof item === 'string' ? { name: item } : item
   );

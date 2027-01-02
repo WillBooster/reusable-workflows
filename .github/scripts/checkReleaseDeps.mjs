@@ -21,6 +21,8 @@ assert.equal(rulesStep.uses, 'WillBooster/reusable-workflows/.github/actions/con
 
 const isolatedEnv = {
   ...process.env,
+  GITHUB_REF: '',
+  GITHUB_REF_NAME: '',
   GIT_AUTHOR_EMAIL: 'check@example.com',
   GIT_AUTHOR_NAME: 'check',
   GIT_COMMITTER_EMAIL: 'check@example.com',
@@ -295,7 +297,12 @@ async function withRepo(fn) {
     } = {}) => {
       const ctx = { actor, defaultBranch, eventName, ref, runner, triggerDeployWorkflow };
       assert.equal(evaluatesStepIf(ctx), true, `Expected release-rules step to run for ${JSON.stringify(ctx)}`);
-      return runBash(cwd, actionStep.run, { GITHUB_ACTION_PATH: actionDir, RUNNER_TEMP: cwd, ...evaluateStepEnv(ctx) });
+      return runBash(cwd, actionStep.run, {
+        GITHUB_ACTION_PATH: actionDir,
+        GITHUB_REF: ref,
+        RUNNER_TEMP: cwd,
+        ...evaluateStepEnv(ctx),
+      });
     };
     const runBuildStep = (runner = 'bun', checkStatus = true) =>
       runBash(cwd, buildStep.run.replace('${{ steps.env-info.outputs.runner }}', runner), {}, checkStatus);
