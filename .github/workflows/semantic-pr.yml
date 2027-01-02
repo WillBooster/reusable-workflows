@@ -12,7 +12,7 @@ jobs:
     if: ${{ !inputs.target_organization || github.repository_owner == inputs.target_organization }}
     # `small` includes runners whose old OS cannot run mise.toml tools such as fnox, so this job may
     # use only the Node (18+) and gh already on the runner's PATH.
-    runs-on: ${{ (vars.REPAIR_RUNNER == 'true' && github.run_attempt == '1' && toJSON(github.event.repository.private) == 'true' && (github.event.pull_request.user.login == 'agentic-workflows-dashboard[bot]' && (contains(github.event.pull_request.title, '(deps)') || startsWith(github.event.pull_request.title, 'revert:')) && !contains(github.event.pull_request.title, 'medium and low') && !contains(github.event.pull_request.title, 'from Renovate'))) && 'repair' || (toJSON(github.event.repository.private) == 'false' && 'ubuntu-latest') || fromJSON('["self-hosted", "small"]') }}
+    runs-on: ${{ (vars.REPAIR_RUNNER == 'true' && github.run_attempt == '1' && toJSON(github.event.repository.private) == 'true' && (github.event.pull_request.user.login == 'agentic-workflows-dashboard[bot]' && (contains(github.event.pull_request.title, 'resolve high vulnerabilities') || contains(github.event.pull_request.title, 'repair the failed deployment') || contains(github.event.pull_request.title, 'restore the dependencies before the last')))) && 'repair' || (toJSON(github.event.repository.private) == 'false' && 'ubuntu-latest') || fromJSON('["self-hosted", "small"]') }}
     timeout-minutes: 15
     steps:
       # For the repositories without the shared test.yml. It reads the change as text and runs nothing of it. A caller in

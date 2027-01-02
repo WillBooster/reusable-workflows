@@ -28,6 +28,7 @@ const release = (commits, actor = app) => ({
   ref_name: 'release',
 });
 const high = 'fix(deps): resolve high vulnerabilities';
+const deployment = 'fix: repair the failed deployment: retry the seed';
 const low = 'fix(deps): resolve medium and low vulnerabilities';
 const revert = 'revert: restore the dependencies before the last vulnerability repair';
 const repairWorkflows = new Set(['deploy.yml', 'release.yml', 'semantic-pr.yml', 'test-rust.yml', 'test.yml']);
@@ -38,13 +39,18 @@ const repairRuns = {
   'a merged repair': push(`${high} (#1)`),
   'a merged revert': push(`${revert} (#2)`),
   'a release of a repair': release([[high, app]]),
-  "a release that ends with an agent's repair": release([['fix(deps): pin zod to 4.6.6', app]]),
+  'a release of a revert that ends with other changes': release([
+    [revert, app],
+    ['feat: add a page', 'somebody'],
+  ]),
   'a release of a repair that ends with other changes': release([
     [high, app],
     [low, app],
     ['feat: add a page', 'somebody'],
   ]),
-  "an agent's repair": pullRequest('chore(deps): pin zod to 4.6.6'),
+  "an agent's repair": pullRequest(`${high}: pin zod to 4.6.6`),
+  'a repair of a deployment': pullRequest(deployment),
+  'a merged repair of a deployment': push(`${deployment} (#3)`),
 };
 const ordinaryRuns = {
   "another person's release": release([[high, app]], 'somebody'),
