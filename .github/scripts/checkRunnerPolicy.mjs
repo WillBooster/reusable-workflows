@@ -139,6 +139,10 @@ for (const file of fs.readdirSync('.github/workflows').filter((name) => name.end
         const labels = evaluate(true, { ci_label }, pullRequest(high));
         assert.ok(labels.includes(ci_label) && labels !== 'repair', `${file}:${name} ignores the label ${ci_label}`);
       }
+      if ('cpu_arch' in defaults) {
+        const labels = evaluate(true, { cpu_arch: 'ARM64' }, pullRequest(high));
+        assert.ok(labels.includes('ARM64') && labels.includes('self-hosted'), `${file}:${name} ignores cpu_arch`);
+      }
       const preferred = releaseWorkflows.has(file) ? { ...repairRuns, ...releaseRuns } : repairRuns;
       for (const [description, context] of Object.entries(preferred)) {
         for (const runs_on of ['', '["self-hosted","Linux","X64","large"]']) {
