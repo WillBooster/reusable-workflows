@@ -3,6 +3,44 @@ import fs from 'node:fs';
 
 import { data, Evaluator, Lexer, Parser } from '@actions/expressions';
 
+const app = 'agentic-workflows-dashboard[bot]';
+const enabled = { run_attempt: '1', vars: { REPAIR_RUNNER: 'true' } };
+const pullRequest = (title, login = app) => ({
+  ...enabled,
+  actor: login,
+  event: { pull_request: { title, user: { login } } },
+  event_name: 'pull_request',
+});
+const push = (message, actor = app) => ({
+  ...enabled,
+  actor,
+  event: { head_commit: { message } },
+  event_name: 'push',
+});
+const high = 'fix(deps): resolve high vulnerabilities';
+const low = 'fix(deps): resolve medium and low vulnerabilities';
+const repairWorkflows = new Set(['deploy.yml', 'release.yml', 'test-rust.yml', 'test.yml']);
+const repairRuns = {
+  'a repair': pullRequest(high),
+  'a repair that somebody else pushed to': { ...pullRequest(high), actor: 'somebody' },
+  'a merged repair': push(`${high} (#1)`),
+};
+const ordinaryRuns = {
+  "another author's pull request": pullRequest(high, 'somebody'),
+  "another person's push": push(high, 'somebody'),
+  'a medium or low repair': pullRequest(low),
+  'a merged medium or low repair': push(`${low} (#1)`),
+  'a re-run': { ...pullRequest(high), run_attempt: '2' },
+  'a repair without the setting': { ...pullRequest(high), vars: {} },
+  'a public repository': { ...pullRequest(high), visibility: false },
+};
+/** Jobs that only other machines can run. `pre` runs on any machine. */
+const unsuitableInputs = [
+  '["self-hosted","macOS","ARM64"]',
+  '["self-hosted","Linux","ARM64"]',
+  '["self-hosted","wb-ubuntu-1"]',
+];
+
 let checked = 0;
 for (const file of fs.readdirSync('.github/workflows').filter((name) => name.endsWith('.yml'))) {
   const workflow = Bun.YAML.parse(fs.readFileSync(`.github/workflows/${file}`, 'utf8'));
@@ -16,16 +54,21 @@ for (const file of fs.readdirSync('.github/workflows').filter((name) => name.end
         input.default ?? (input.type === 'boolean' ? false : ''),
       ])
     );
-    const evaluate = (visibility, inputs) => {
+    const evaluate = (visibility, inputs, { event, vars = {}, ...github } = {}) => {
       if (typeof expression !== 'string' || !expression.startsWith('${{')) return expression;
       const context = JSON.parse(
         JSON.stringify({
-          github: { event: { repository: { private: visibility } } },
+          github: { ...github, event: { ...event, repository: { private: visibility } } },
           inputs: { ...defaults, ...inputs },
+          vars,
         }),
         data.reviver
       );
-      const parsed = new Parser(new Lexer(expression.slice(3, -2)).lex().tokens, ['github', 'inputs'], []).parse();
+      const parsed = new Parser(
+        new Lexer(expression.slice(3, -2)).lex().tokens,
+        ['github', 'inputs', 'vars'],
+        []
+      ).parse();
       return JSON.parse(JSON.stringify(new Evaluator(parsed, context).evaluate(), data.replacer));
     };
     for (const visibility of [true, undefined]) {
@@ -67,6 +110,21 @@ for (const file of fs.readdirSync('.github/workflows').filter((name) => name.end
         'macos-latest',
         `${file}:${name} loses public overrides`
       );
+    }
+    if (repairWorkflows.has(file)) {
+      for (const [description, { visibility = true, ...context }] of Object.entries(ordinaryRuns)) {
+        const message = `${file}:${name} sends ${description} to the runners for repairs`;
+        assert.notEqual(evaluate(visibility, {}, context), 'repair', message);
+      }
+      for (const runs_on of name === 'pre' ? [] : unsuitableInputs) {
+        assert.deepEqual(evaluate(true, { runs_on }, pullRequest(high)), JSON.parse(runs_on), `${file}:${name}`);
+      }
+      for (const [description, context] of Object.entries(repairRuns)) {
+        for (const runs_on of ['', '["self-hosted","Linux","X64","large"]']) {
+          const message = `${file}:${name} does not send ${description} to the runners for repairs`;
+          assert.equal(evaluate(true, { runs_on }, context), 'repair', message);
+        }
+      }
     }
     const publicLabels = evaluate(false, {});
     if (file !== 'sync.yml')

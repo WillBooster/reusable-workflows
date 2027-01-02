@@ -36,6 +36,8 @@ The four install-capable workflows (`test.yml`, `deploy.yml`, `release.yml`, `ru
 
 In a private repository, the first attempt of a `release.yml` run releases the head that its branch has right after the checkout, not the commit that started the run, unless the caller passes `artifact_name`. A re-run uses the commit that started the run. Every run on a branch releases nothing when the branch has moved on by the time the build ends.
 
+In a private repository with the repository variable `REPAIR_RUNNER` set to `true`, `test.yml`, `test-rust.yml`, `release.yml`, and `deploy.yml` run on a runner with the label `repair` when a pull request of the GitHub App `agentic-workflows-dashboard` or a push by it starts the run. Repairs of medium and low vulnerabilities, re-runs, and jobs that need macOS, ARM64, or a certain machine (`wb-…`) keep their usual labels. A deployment that `release.yml` starts also keeps them, because its event does not tell which change it deploys.
+
 Do NOT pass these secrets explicitly to the other workflows (e.g. `semantic-pr.yml`, `close-comment.yml`): GitHub rejects a `secrets:` map entry the callee does not declare (`secrets: inherit` is exempt from this validation). Running `wbfy` (>= 3.0.0) on the caller repository injects `VERDACCIO_TOKEN`/`FNOX_AGE_KEY` automatically.
 
 ## Dependency submission for Bun
