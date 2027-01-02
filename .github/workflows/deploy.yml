@@ -30,11 +30,15 @@ on:
         required: false
         type: boolean
       health_check_path:
-        # Path appended to server_url, without its query and fragment, for a post-deploy health check (e.g., /api/ping). Empty disables the check.
+        description: >-
+          Deprecated transitional override for the post-deploy health endpoint path. Omit to probe /api/ping and /
+          automatically when server_url is set.
         required: false
         type: string
       health_check_version:
-        description: Requires health_check_path. Also wait until the health check answers JSON whose `version` is the deployed WB_VERSION, as the former version may answer for a while.
+        description: >-
+          Deprecated and ignored; post-deploy health checks always verify the JSON `version` field against WB_VERSION
+          (or GITHUB_SHA).
         required: false
         type: boolean
       ignore_renovate:
@@ -56,6 +60,10 @@ on:
         required: false
         type: string
       server_url:
+        description: >-
+          Deployed HTTP(S) base URL. When set, the workflow verifies that /api/ping or / (or health_check_path)
+          returns 2xx JSON whose `version` matches WB_VERSION (or GITHUB_SHA), and includes the URL in Discord
+          notifications. Omit for deployments without an unauthenticated HTTP health endpoint.
         required: false
         type: string
       target_organization:
@@ -497,50 +505,12 @@ jobs:
             echo '::notice title=wb-deploy-unchanged::wb deploy ran and did not reach a change of what is deployed.'
           fi
 
-      - if: ${{ inputs.health_check_path || inputs.health_check_version }}
+      - if: ${{ inputs.server_url || inputs.health_check_path }}
         name: Check health of deployed server
-        run: |
-          [[ -n "${HEALTH_CHECK_PATH:-}" ]] || { echo "::error::health_check_version requires health_check_path"; exit 1; }
-          [[ -n "${SERVER_URL:-}" ]] || { echo "::error::health_check_path requires server_url"; exit 1; }
-          base_url="${SERVER_URL%%[?#]*}"
-          url="${base_url%/}/${HEALTH_CHECK_PATH#/}"
-          # Poll with a wall-clock deadline: a freshly attached custom domain can take minutes to
-          # resolve (each attempt fails fast under negative DNS caching), while a hanging endpoint
-          # burns up to 10 s per attempt - the deadline bounds both cases at ~5 minutes.
-          deadline=$((SECONDS + 300))
-          request=(curl --fail --silent --show-error --max-time 10 "$url")
-          is_healthy() {
-            if [[ "$CHECKS_VERSION" != 'true' ]]; then
-              "${request[@]}" > /dev/null
-              return
-            fi
-            : # pipefail: a transfer that breaks off must fail even when what arrived names the version.
-            set -o pipefail
-            "${request[@]}" | node -e '
-              const expected = process.env.WB_VERSION;
-              let version;
-              try { version = JSON.parse(require("fs").readFileSync(0, "utf8"))?.version; } catch {}
-              if (version === expected) process.exit(0);
-              console.log(`Expected version ${expected}, but got ${JSON.stringify(version) ?? "none"}`);
-              process.exit(1);
-            '
-          }
-          i=0
-          while (( SECONDS < deadline )); do
-            i=$((i + 1))
-            if is_healthy; then
-              echo "Health check passed on attempt $i: $url"
-              exit 0
-            fi
-            echo "Health check attempt $i failed. Retrying in 5 seconds..."
-            sleep 5
-          done
-          echo "Health check failed after $i attempts: $url"
-          exit 1
-        env:
-          SERVER_URL: ${{ inputs.server_url }}
-          HEALTH_CHECK_PATH: ${{ inputs.health_check_path }}
-          CHECKS_VERSION: ${{ inputs.health_check_version }}
+        uses: WillBooster/reusable-workflows/.github/actions/check-deploy-health@main
+        with:
+          health-check-path: ${{ inputs.health_check_path }}
+          server-url: ${{ inputs.server_url }}
 
       # always(): runs even when an earlier step failed, so the failure notification below
       # always has REPO_LINK/COMMIT_LINK/WORKFLOW_URL available.
@@ -563,7 +533,7 @@ jobs:
           curl --fail-with-body -X POST -H "Content-Type: application/json" --data @"$RUNNER_TEMP/discord-payload.json" "$DISCORD_WEBHOOK_URL"
           rm -f "$RUNNER_TEMP/discord-payload.json"
         env:
-          CONTENT_JSON: ${{ toJSON(format('{0} {1} の{2}環境 ({3}) を {4} に更新しようとして、[失敗]({5})しました！！！', inputs.failure_mention_on_discord, env.REPO_LINK, inputs.environment, inputs.server_url, env.COMMIT_LINK, env.WORKFLOW_URL)) }}
+          CONTENT_JSON: ${{ toJSON(format('{0} {1} の{2}環境{3}を {4} に更新しようとして、[失敗]({5})しました！！！', inputs.failure_mention_on_discord, env.REPO_LINK, inputs.environment, (inputs.server_url && format(' ({0}) ', inputs.server_url)) || '', env.COMMIT_LINK, env.WORKFLOW_URL)) }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
 
       - if: ${{ env.HAS_DISCORD_WEBHOOK_URL == 'true' && inputs.environment != 'production' }}
@@ -572,7 +542,7 @@ jobs:
           curl --fail-with-body -X POST -H "Content-Type: application/json" --data @"$RUNNER_TEMP/discord-payload.json" "$DISCORD_WEBHOOK_URL"
           rm -f "$RUNNER_TEMP/discord-payload.json"
         env:
-          CONTENT_JSON: ${{ toJSON(format('{0} の{1}環境 ({2}) を {3} に更新しました。', env.REPO_LINK, inputs.environment, inputs.server_url, env.COMMIT_LINK)) }}
+          CONTENT_JSON: ${{ toJSON(format('{0} の{1}環境{2}を {3} に更新しました。', env.REPO_LINK, inputs.environment, (inputs.server_url && format(' ({0}) ', inputs.server_url)) || '', env.COMMIT_LINK)) }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
 
       - if: ${{ env.HAS_DISCORD_WEBHOOK_URL == 'true' && inputs.environment == 'production' }}
@@ -584,7 +554,7 @@ jobs:
         env:
           # <br> placeholders become JSON \n escapes in the run block (GitHub expression
           # literals cannot contain real newlines).
-          CONTENT_JSON: ${{ toJSON(format('!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!<br>{0} の本番環境 ({1}) を {2} に更新しました。<br>!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!', env.REPO_LINK, inputs.server_url, env.COMMIT_LINK)) }}
+          CONTENT_JSON: ${{ toJSON(format('!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!<br>{0} の本番環境{1}を {2} に更新しました。<br>!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!', env.REPO_LINK, (inputs.server_url && format(' ({0}) ', inputs.server_url)) || '', env.COMMIT_LINK)) }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
 
       - if: ${{ always() }}
