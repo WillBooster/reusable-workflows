@@ -58,6 +58,8 @@ const ordinaryRuns = {
   "another person's push": push(high, 'somebody'),
   "the App's pull request without a repair": pullRequest('fix: upload scripts'),
   "the App's merge without a repair": push('fix: upload scripts (#1)'),
+  "the App's change of Renovate's settings": pullRequest('chore(deps): exclude zod 4.6.5 from Renovate'),
+  "the App's merged change of Renovate's settings": push('chore(deps): exclude zod 4.6.5 from Renovate (#1)'),
   'a medium or low repair': pullRequest(low),
   'a merged medium or low repair': push(`${low} (#1)`),
   'a re-run': { ...pullRequest(high), run_attempt: '2' },
