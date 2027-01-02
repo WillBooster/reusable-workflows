@@ -137,7 +137,7 @@ await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
   assert.equal((await readJson(cwd, '.releaserc.json')).plugins.length, 3);
 });
 
-await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
+await withRepo(async ({ commitFiles, cwd, git, runRulesStep, tag }) => {
   const wsCrateFiles = (langVer, oxlintVer = '1.0.0') => ({
     '.gitignore': '.tmp/\n',
     '.releaserc.json': releasercJson(
@@ -151,20 +151,31 @@ await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
       '[package]\nname = "nested-crate"\nversion = "0.0.0"\n[dependencies]\ntree-sitter-language.workspace = true\n',
     'package.json': JSON.stringify({ name: 'ws-grammar', devDependencies: { oxlint: oxlintVer } }),
   });
-  await commitFiles('feat: older stable baseline', wsCrateFiles('0.0.9'));
-  tag('v1.0.0');
-  await commitFiles('feat: beta prerelease baseline', wsCrateFiles('0.1.0'));
-  tag('v1.1.0-beta.1');
-  tag('v1.2.0-alpha.1');
-  await commitFiles('chore(deps): bump oxlint with untracked pkgRoot', wsCrateFiles('0.1.0', '1.1.0'));
-  await fs.mkdir(path.join(cwd, '.tmp/pkg'), { recursive: true });
-  await fs.writeFile(path.join(cwd, '.tmp/pkg/package.json'), JSON.stringify({ name: 'ws-grammar' }));
-  runRulesStep({ runner: 'node' });
-  assert.equal((await readJson(cwd, '.releaserc.json')).plugins.length, 2);
+  const remoteDir = await fs.mkdtemp(path.resolve('.tmp/release-notes-remote-'));
+  try {
+    runChecked(remoteDir, 'git', ['init', '--bare', '--quiet']);
+    git('remote', 'add', 'origin', remoteDir);
+    await commitFiles('feat: older stable baseline', wsCrateFiles('0.0.9'));
+    tag('v1.0.0');
+    await commitFiles('feat: beta prerelease baseline', wsCrateFiles('0.1.0'));
+    tag('v1.1.0-beta.1');
+    git('notes', '--ref=semantic-release-v1.1.0-beta.1', 'add', '-m', '{"channels":["main"]}', 'v1.1.0-beta.1');
+    git('push', '--quiet', 'origin', 'refs/notes/semantic-release-v1.1.0-beta.1');
+    git('update-ref', '-d', 'refs/notes/semantic-release-v1.1.0-beta.1');
+    tag('v1.2.0-alpha.1');
+    await commitFiles('chore(deps): bump oxlint with untracked pkgRoot', wsCrateFiles('0.1.0', '1.1.0'));
+    tag('v1.1.5-beta.2');
+    await fs.mkdir(path.join(cwd, '.tmp/pkg'), { recursive: true });
+    await fs.writeFile(path.join(cwd, '.tmp/pkg/package.json'), JSON.stringify({ name: 'ws-grammar' }));
+    runRulesStep({ runner: 'node' });
+    assert.equal((await readJson(cwd, '.releaserc.json')).plugins.length, 2);
 
-  await commitFiles('chore(deps): bump workspace crate dependency', wsCrateFiles('0.2.0', '1.1.0'));
-  runRulesStep({ runner: 'node' });
-  assert.equal((await readJson(cwd, '.releaserc.json')).plugins.length, 3);
+    await commitFiles('chore(deps): bump workspace crate dependency', wsCrateFiles('0.2.0', '1.1.0'));
+    runRulesStep({ runner: 'node' });
+    assert.equal((await readJson(cwd, '.releaserc.json')).plugins.length, 3);
+  } finally {
+    await fs.rm(remoteDir, { force: true, recursive: true });
+  }
 });
 
 // 3. Non-grammar single-release callers release on default-branch `chore(deps*)`/`build(deps*)`, accept UTF-8 BOM manifests,
@@ -231,8 +242,10 @@ await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
 
   await commitFiles('docs: bump shared.json for cfg', { 'shared.json': '{"v":2}\n' });
   await commitFiles('chore(deps)!: breaking cfg-only tooling update', {
+    ...monorepoFiles({ minimist: '1.2.7', oxlint: '2.0.0', patchTag: 'v1' }),
     'packages/cfg/package.json': JSON.stringify({ name: '@scope/cfg', devDependencies: { oxlint: '2.0.0' } }),
   });
+  await commitFiles('chore(deps)!: empty breaking note', {});
   await commitFiles('chore(deps): update local semver patch', {
     'patches/semver@7.8.0.patch': '--- a/index.js\n+++ b/index.js\n@@ -1 +1 @@\n-v0\n+v2\n',
   });
@@ -312,7 +325,7 @@ async function withRepo(fn) {
       await fs.writeFile(fakeBin, 'console.log("ran-fallback-semantic-release");\n');
       return runBash(cwd, releaseStep.run.replace('${{ steps.env-info.outputs.runner }}', runner));
     };
-    await fn({ commitFiles, cwd, runBuildStep, runReleaseStep, runRulesStep, tag: (name) => git('tag', name) });
+    await fn({ commitFiles, cwd, git, runBuildStep, runReleaseStep, runRulesStep, tag: (name) => git('tag', name) });
   } finally {
     await fs.rm(cwd, { force: true, recursive: true });
   }
@@ -366,7 +379,7 @@ function evaluateWorkflowExpr(
 }
 
 function evaluateActionExpr(rawExpr, inputs) {
-  return evaluateExpr(rawExpr, ['inputs'], { inputs });
+  return evaluateExpr(rawExpr, ['github', 'inputs'], { github: { token: 'test-token' }, inputs });
 }
 
 function evaluateExpr(rawExpr, allowedContexts, rawContext) {

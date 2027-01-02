@@ -218,7 +218,11 @@ function tryLoadCodeFile(target, req = createRequire(path.resolve(MANIFEST_FILE)
     return isPlainObject(mod?.default) ? mod.default : mod;
   } catch {
     const sub = evalInBun('(await import(d)).default', target);
-    return sub.status === 0 ? JSON.parse(sub.stdout) : undefined;
+    try {
+      return sub.status === 0 && sub.stdout ? JSON.parse(sub.stdout) : undefined;
+    } catch {
+      return undefined;
+    }
   }
 }
 

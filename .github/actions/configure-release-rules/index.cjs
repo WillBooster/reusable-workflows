@@ -19,6 +19,7 @@ const {
   readAt,
   readJson,
   readText,
+  runCmd,
   runMust,
   stableStringify,
   writeJson,
@@ -137,6 +138,15 @@ function matchesBranchPattern(pattern, branchName) {
 }
 
 function readSemanticReleaseNotes() {
+  if (runCmd('git', ['remote', 'get-url', 'origin']).status === 0) {
+    runCmd('git', [
+      'fetch',
+      '--quiet',
+      '--force',
+      'origin',
+      '+refs/notes/semantic-release*:refs/notes/semantic-release*',
+    ]);
+  }
   const map = new Map();
   const raw = runMust('git', [
     'log',
@@ -189,9 +199,9 @@ function workspaceGlobToRegExp(pattern) {
   const escaped = pattern
     .replaceAll(/[.+^${}()|[\]\\]/gu, '\\$&')
     .replaceAll('**', '\0')
-    .replaceAll('*', '[^/]+')
+    .replaceAll('*', '[^/]*')
     .replaceAll('?', '[^/]')
-    .replaceAll('\0', '.+');
+    .replaceAll('\0', '.*');
   return new RegExp(`^${escaped}$`, 'u');
 }
 
@@ -229,10 +239,12 @@ function classifyWorkspaceDepCommits(state, dir, tag) {
   let release;
   for (const commit of commits) {
     const touched = readCommitTouchedFiles(state, commit.sha);
-    const relevant = touched.filter((file) => resolveOwningWorkspace(state.workspaceDirs, file) in { '': 1, [dir]: 1 });
-    if (touched.length > 0 && relevant.length === 0) continue;
-    for (const file of relevant) files.add(file);
-    release = commit.breaking || release === 'major' ? 'major' : 'patch';
+    const owners = touched.map((file) => [file, resolveOwningWorkspace(state.workspaceDirs, file)]);
+    const relevant = owners.filter(([, owner]) => owner === '' || owner === dir);
+    if (relevant.length === 0) continue;
+    for (const [file] of relevant) files.add(file);
+    const breakingForDir = commit.breaking && relevant.some(([, owner]) => owner === dir);
+    release = breakingForDir || release === 'major' ? 'major' : 'patch';
   }
   return release ? { files: [...files].sort(), release } : undefined;
 }
@@ -303,7 +315,7 @@ function grammarManifestChanged(state, dir, tag) {
 function grammarShippedFields(pkg, bunLock) {
   const peers = pkg.peerDependencies ?? {};
   const copiedDevs = Object.entries(pkg.devDependencies ?? {})
-    .filter(([name]) => !(name in peers) && /(?:^|\/)tree-sitter-(?!cli$)/u.test(name))
+    .filter(([name]) => !Object.hasOwn(peers, name) && /(?:^|\/)tree-sitter-(?!cli$)/u.test(name))
     .map(([name, ver]) => [name, ver, bunLock?.packages?.[name]?.[0] ?? '']);
   return stableStringify([
     pkg.bundleDependencies,
@@ -338,8 +350,8 @@ function isTagEligibleForBranch(state, tag, parsed) {
   const branch = state.activeBranch;
   if (branch.type !== 'prerelease') return false;
   if (!parsed.pre.split('.').includes(branch.prerelease)) return false;
-  if (!state.tagNotes.has(tag)) return true;
-  return state.tagNotes.get(tag).some((ch) => ch === branch.channel || (!ch && !branch.channel));
+  const channels = state.tagNotes.get(tag) ?? [null];
+  return channels.some((ch) => ch === branch.channel || (!ch && !branch.channel));
 }
 
 function compareSemver(a, b) {

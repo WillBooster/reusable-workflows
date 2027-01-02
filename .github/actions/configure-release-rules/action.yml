@@ -23,6 +23,7 @@ runs:
       shell: bash
       env:
         FORCE_ALL: ${{ inputs.force-all }}
+        GITHUB_TOKEN: ${{ github.token }}
         RUNNER_KIND: ${{ inputs.runner }}
         TRIGGER_DEPLOY_WORKFLOW: ${{ inputs.trigger-deploy-workflow }}
       run: |

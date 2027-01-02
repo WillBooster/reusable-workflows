@@ -27,6 +27,7 @@ module.exports = {
   readAt,
   readJson,
   readText,
+  runCmd,
   runMust,
   stableStringify,
   writeJson,
