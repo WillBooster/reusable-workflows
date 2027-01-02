@@ -1,37 +1,26 @@
 const path = require('node:path');
 
-const {
-  CARGO_TOML,
-  gitChangedFiles,
-  gitShow,
-  isNamedFile,
-  parseToml,
-  readAt,
-  stableStringify,
-} = require('./shared.cjs');
+const { CARGO_TOML, gitShow, isNamedFile, parseToml, readAt, stableStringify } = require('./shared.cjs');
 
 module.exports = {
-  publishedCrateDiff,
+  publishedCrateChanged,
 };
 
-function publishedCrateDiff(state, crateName, tag) {
+function publishedCrateChanged(state, crateName, tag) {
   const manifestFile = state.tracked.find(
     (file) => isNamedFile(file, CARGO_TOML) && readAt(state, 'HEAD', file, parseToml)?.package?.name === crateName
   );
-  return manifestFile ? cargoManifestDiff(state, manifestFile, tag) : [];
+  return manifestFile ? cargoManifestChanged(state, manifestFile, tag) : false;
 }
 
-function cargoManifestDiff(state, file, tag) {
+function cargoManifestChanged(state, file, tag) {
   const baseText = gitShow(tag, file);
-  if (baseText === undefined) return [file];
-  const wsToml = findNearestCargoWorkspaceFile(state, 'HEAD', file);
+  if (baseText === undefined) return true;
   const headWs = findNearestCargoWorkspaceDeps(state, 'HEAD', file);
   const baseWs = findNearestCargoWorkspaceDeps(state, `refs/tags/${tag}`, file);
   const headFields = cargoShippedFields(readAt(state, 'HEAD', file, parseToml), headWs);
   const baseFields = cargoShippedFields(parseToml(baseText), baseWs);
-  if (headFields === baseFields) return [];
-  const wsDiff = wsToml && wsToml !== file ? gitChangedFiles(tag, [wsToml]) : [];
-  return [file, ...wsDiff];
+  return headFields !== baseFields;
 }
 
 function findNearestCargoWorkspaceDeps(state, ref, tomlPath) {

@@ -14,7 +14,6 @@ module.exports = {
   RELEASERC_FILE,
   allManifestDeps,
   evalInBun,
-  gitChangedFiles,
   gitShow,
   isNamedFile,
   manifestPathOf,
@@ -84,11 +83,6 @@ function parseViaBunOrFallback(kind, fallbackCmd, fallbackArgs, text) {
 function evalInBun(expr, input) {
   const code = `const d=require("node:fs").readFileSync(0,"utf8");process.stdout.write(JSON.stringify(${expr}))`;
   return runCmd('bun', ['-e', code], input);
-}
-
-function gitChangedFiles(tag, paths = []) {
-  const args = ['diff', '--name-only', '-z', `refs/tags/${tag}`, 'HEAD', ...(paths.length > 0 ? ['--', ...paths] : [])];
-  return runMust('git', args).split('\0').filter(Boolean);
 }
 
 function gitShow(tagOrRef, filePath, isFullRef = false) {

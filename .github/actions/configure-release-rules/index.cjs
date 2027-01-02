@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const { publishedCrateDiff } = require('./cargoDeps.cjs');
+const { publishedCrateChanged } = require('./cargoDeps.cjs');
 const {
   loadReleaseConfig,
   prependAnalyzer,
@@ -253,7 +253,7 @@ function classifyWorkspaceDepCommits(state, dir, tag) {
   const files = new Set();
   let release;
   for (const commit of commits) {
-    const touched = readCommitTouchedFiles(state, commit.sha);
+    const touched = readCommitTouchedFiles(state, commit);
     const owners = touched.map((file) => [file, resolveOwningWorkspace(state.workspaceDirs, file)]);
     const relevant = owners.filter(([, owner]) => owner === '' || owner === dir);
     if (relevant.length === 0) continue;
@@ -264,21 +264,13 @@ function classifyWorkspaceDepCommits(state, dir, tag) {
   return release ? { files: [...files].sort(), release } : undefined;
 }
 
-function readCommitTouchedFiles(state, sha) {
+function readCommitTouchedFiles(state, { firstParent, sha }) {
   const key = `DT:${sha}`;
   if (!state.cache.has(key)) {
-    const out = runMust('git', [
-      'diff-tree',
-      '--no-commit-id',
-      '--name-only',
-      '-z',
-      '-r',
-      '--root',
-      '-m',
-      '--first-parent',
-      sha,
-    ]);
-    state.cache.set(key, out.split('\0').filter(Boolean));
+    const args = firstParent
+      ? ['diff-tree', '--no-commit-id', '--name-only', '-z', '-r', firstParent, sha]
+      : ['diff-tree', '--no-commit-id', '--name-only', '-z', '-r', '--root', sha];
+    state.cache.set(key, runMust('git', args).split('\0').filter(Boolean));
   }
   return state.cache.get(key);
 }
@@ -303,7 +295,7 @@ function applySingleDefaultBranch(state, releaseCfg) {
   if (!lastTag) return;
   const pkgDirs = resolvePublishedPackageDirs(state);
   const changed =
-    crates.some((crate) => publishedCrateDiff(state, crate, lastTag).length > 0) ||
+    crates.some((crate) => publishedCrateChanged(state, crate, lastTag)) ||
     pkgDirs.some((dir) => grammarManifestChanged(state, dir, lastTag));
   if (changed) prependAnalyzer(releaseCfg, DEP_PATCH_RULES);
 }
@@ -399,16 +391,17 @@ function comparePrereleaseId(idA, idB) {
 
 function readDepCommits(tag) {
   const range = tag ? `refs/tags/${tag}..HEAD` : 'HEAD';
-  const raw = runMust('git', ['log', '--format=%H%x00%s%x00%b%x1e', '--end-of-options', range]);
+  const raw = runMust('git', ['log', '--format=%H%x00%P%x00%s%x00%b%x1e', '--end-of-options', range]);
   const commits = [];
   for (const record of raw.split('\x1e')) {
     const parts = record.trim().split('\x00');
     const sha = parts[0] ?? '';
-    const subject = parts[1] ?? '';
-    const body = parts[2] ?? '';
+    const firstParent = (parts[1] ?? '').split(' ').find(Boolean);
+    const subject = parts[2] ?? '';
+    const body = parts[3] ?? '';
     if (!sha || !/^(?:chore|build)\(deps(?:-.*)?\)!?: /u.test(subject)) continue;
     const breaking = /^(?:chore|build)\(deps(?:-.*)?\)!: /u.test(subject) || /^BREAKING[ -]CHANGE:\s/mu.test(body);
-    commits.push({ breaking, sha });
+    commits.push({ breaking, firstParent, sha });
   }
   return commits;
 }

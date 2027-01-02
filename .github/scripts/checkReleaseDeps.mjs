@@ -262,18 +262,24 @@ await withRepo(async ({ commitFiles, cwd, runReleaseStep, runRulesStep, tag }) =
 
 // 4. multi-semantic-release monorepo preserves caller `multi-release.rootFiles`, isolates workspace breaking commits
 //    from sibling patch releases, and releases non-private workspaces on root lockfile/patch maintenance.
-await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
+await withRepo(async ({ commitFiles, cwd, git, runRulesStep, tag }) => {
   await commitFiles('feat: initial monorepo', {
     'shared.json': '{"v":1}\n',
     ...monorepoFiles({ minimist: '1.2.7', oxlint: '1.0.0', patchTag: 'v1' }),
   });
   for (const tagName of ['v1.0.0', '@scope/cli@1.0.0', '@scope/util@1.0.0']) tag(tagName);
 
-  await commitFiles('docs: bump shared.json for cfg', { 'shared.json': '{"v":2}\n' });
+  git('checkout', '--quiet', '-b', 'topic-cfg');
   await commitFiles('chore(deps)!: breaking cfg-only tooling update', {
     ...monorepoFiles({ minimist: '1.2.7', oxlint: '2.0.0', patchTag: 'v1' }),
     'packages/cfg/patches/résolution.patch': 'cfg-only non-ascii patch\n',
   });
+  git('checkout', '--quiet', 'main');
+  await commitFiles('docs: bump shared.json and util readme on main', {
+    'packages/util/README.md': 'util docs\n',
+    'shared.json': '{"v":2}\n',
+  });
+  git('merge', '--quiet', '--no-ff', '-m', 'chore(deps)!: merge breaking cfg-only tooling update', 'topic-cfg');
   await commitFiles('chore(deps)!: empty breaking note', {});
   await commitFiles('chore(deps): update local semver patch', {
     'patches/semver@7.8.0.patch': '--- a/index.js\n+++ b/index.js\n@@ -1 +1 @@\n-v0\n+v2\n',
