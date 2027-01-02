@@ -518,8 +518,7 @@ jobs:
           if ((noPriv && p.private) || !p.name) continue;
           const raw = settings?.tagFormat ?? "${name}@${version}";
           const t = findTag(raw.includes("${") ? vm.runInNewContext(`\`${raw.replaceAll("\\", "\\\\").replaceAll("`", "\\`")}\``, { name: p.name, version: "${version}" }) : raw);
-          if (allowed?.length && !allowed.includes(p.name)) continue;
-          if (t && cFiles.length && gitDiff(t, cFiles).length) cAff.push(p.name);
+          if (t && cFiles.length && (!allowed?.length || allowed.includes(p.name)) && gitDiff(t, cFiles).length) cAff.push(p.name);
           if (!hasDepCommit(t)) continue;
           if (deploysSvc) aff.push({ d, f: t ? gitDiff(t) : [], n: p.name });
           else if (t) { const r = pkgChanges(d, t); if (r.c) aff.push({ d, f: r.f, n: p.name }); }
@@ -654,8 +653,9 @@ jobs:
           function isDevTool(n) {
           return /^(?:@types|@tsconfig|@semantic-release|@anolilab|@vitest|@jest|@playwright|@biomejs)\//u.test(n) || /^@willbooster\/(?:wb|wbfy|.*config.*)$/u.test(n) || /^(?:typescript|lefthook|husky|semantic-release|build-ts|tsup|vite|esbuild|webpack)$/u.test(n) || /(?:^|[-/])(?:eslint|oxlint|oxfmt|prettier|biome|vitest|jest|mocha|playwright|rolldown|rollup)(?:$|[-/])/u.test(n);
           }
-          function readH(f, parse) { const k = `H:${f}`; return cache.has(k) ? cache.get(k) : (cache.set(k, parse(txt(f))), cache.get(k)); }
-          function readT(t, f, parse) { const k = `${t}:${f}`; if (!cache.has(k)) { const s = gitShow(t, f); cache.set(k, s ? parse(s) : null); } return cache.get(k); }
+          function readAt(ref, f, parse = JSON.parse) { const k = `${ref}:${f}`; if (!cache.has(k)) { const s = ref === "HEAD" ? (fs.existsSync(f) ? txt(f) : undefined) : gitShow(ref, f, true); cache.set(k, s ? parse(s) : undefined); } return cache.get(k); }
+          function readH(f, p) { return readAt("HEAD", f, p); }
+          function readT(t, f, p) { return readAt(`refs/tags/${t}`, f, p); }
           function pkgFields(p) { return stable(["bundleDependencies", "bundledDependencies", DP, OD, PD, "peerDependenciesMeta"].map((k) => p[k])); }
           function cargoFields(c, ws) {
           const norm = (m) => m && typeof m === "object" ? Object.fromEntries(Object.entries(m).map(([k, v]) => {
@@ -664,11 +664,11 @@ jobs:
           })) : undefined;
           return stable([norm(c[BD]), norm(c[DP]), Object.fromEntries(Object.entries(c.target ?? {}).map(([k, v]) => [k, [norm(v?.[BD]), norm(v?.[DP])]]))]);
           }
-          function bunClosure(lock, wsPath, startNames, gitRef) {
+          function bunClosure(lock, wsPath, starts, ref) {
           const ws = lock.workspaces?.[wsPath], patches = new Map();
           if (!ws || !lock.packages) return { patches, sig: "" };
           const parent = wsPath ? [ws.name || path.posix.basename(wsPath)] : [], memo = new Map(), act = new Set(), roots = {};
-          for (const n of startNames) { const id = visit(resKey(lock, parent, n)); if (id) roots[n] = id; }
+          for (const n of starts) { const id = visit(resKey(lock, parent, n)); if (id) roots[n] = id; }
           return { patches, sig: stable(roots) };
           function visit(kp) {
           if (!kp) return undefined;
@@ -685,7 +685,7 @@ jobs:
           for (const d of shippedRoots(wd || ".")) { const ch = visit(resKey(lock, wp, d)); if (ch) edges[d] = ch; }
           dig = sha(["ws", wd, edges]);
           } else {
-          const pp = lock.patchedDependencies?.[e[0]] ?? "", pb = pp ? (gitShow(gitRef, pp, true) ?? "") : "";
+          const pp = lock.patchedDependencies?.[e[0]] ?? "", pb = pp ? (gitShow(ref, pp, true) ?? "") : "";
           if (pp) patches.set(pp, pb);
           const integ = e.slice(1).find((x) => typeof x === "string" && x.includes("-")) ?? "", lists = e.slice(1).find((x) => typeof x === "object" && x !== null) ?? {};
           for (const d of Object.keys(pubDeps(lists)).toSorted()) { const ch = visit(resKey(lock, kp, d)); if (ch) edges[d] = ch; }
@@ -694,7 +694,7 @@ jobs:
           act.delete(key); memo.set(key, dig); return dig;
           }
           }
-          function resKey(lock, parent, name) { for (let d = parent.length; d >= 0; d--) { const c = [...parent.slice(0, d), name]; if (c.join("/") in lock.packages) return c; } }
+          function resKey(lock, parent, n) { for (let d = parent.length; d >= 0; d--) { const c = [...parent.slice(0, d), n]; if (c.join("/") in lock.packages) return c; } }
           function parseYarn(text) {
           const map = new Map(), unq = (s) => { const t = s.trim(); return t.startsWith('"') && t.endsWith('"') ? JSON.parse(t) : t; };
           const splitC = (s) => (s.match(/"[^"\\]*(?:\\.[^"\\]*)*"|[^,]+/gu) ?? []).map((x) => x.trim()).filter(Boolean);
@@ -720,36 +720,41 @@ jobs:
           }
           return map;
           }
-          function yarnClosure(lockMap, pkgDir, pkg, startNames, gitRef) {
-          const rootPkg = gitRef === "HEAD" ? manifest : JSON.parse(gitShow(gitRef, PJ, true) ?? "{}"), wsByName = new Map();
-          for (const d of [".", ...wsDirs]) {
-          const rel = pkgPath(d), s = gitRef === "HEAD" ? (fs.existsSync(rel) ? txt(rel) : undefined) : gitShow(gitRef, rel, true);
-          if (s) { const wp = JSON.parse(s); if (wp.name) wsByName.set(wp.name, { dir: d, pkg: wp }); }
-          }
-          const specs = allDeps(pkg, pkgDir === "." ? rootPkg : undefined), resolved = {}, vis = new Set();
-          for (const n of startNames) if (n in specs) visit(n, `${specs[n]}`);
-          return stable(resolved);
-          function visit(name, range) {
-          const k = `${name}@${range}`;
+          function yarnClosure(lockMap, dir, pkg, starts, ref) {
+          const specs = allDeps(pkg, dir === "." ? readAt(ref, PJ) : undefined), res = {}, vis = new Set();
+          for (const n of starts) if (n in specs) visit(n, `${specs[n]}`);
+          return stable(res);
+          function visit(n, range) {
+          const k = `${n}@${range}`;
           if (vis.has(k)) return;
           vis.add(k);
-          const e = lockMap.get(k) ?? lockMap.get(`${name}@npm:${range}`);
-          const wm = range.startsWith("workspace:") || `${e?.v[1]}`.includes("@workspace:") ? wsByName.get(name) : !e ? wsByName.get(name) : undefined;
-          if (wm) { const wsSpecs = allDeps(wm.pkg); for (const d of shippedRoots(wm.dir)) if (d in wsSpecs) visit(d, `${wsSpecs[d]}`); return; }
-          resolved[k] = e ? e.v : [range];
+          const e = lockMap.get(k) ?? lockMap.get(`${n}@npm:${range}`);
+          const wm = range.startsWith("workspace:") || `${e?.v[1]}`.includes("@workspace:") || !e ? findWsPkg(ref, n) : undefined;
+          if (wm) { const ws = allDeps(wm.pkg); for (const d of shippedRoots(wm.dir)) if (d in ws) visit(d, `${ws[d]}`); return; }
+          res[k] = e ? e.v : [range];
           if (e) for (const [d, r] of Object.entries(e.d)) visit(d, `${r}`);
           }
+          }
+          function findWsPkg(ref, n) {
+          const cand = wsMapAt("HEAD").get(n)?.dir;
+          if (cand) { const wp = readAt(ref, pkgPath(cand)); if (wp?.name === n) return { dir: cand, pkg: wp }; }
+          return wsMapAt(ref).get(n);
+          }
+          function wsMapAt(ref) {
+          const ck = `W:${ref}`;
+          if (!cache.has(ck)) { const m = new Map(); for (const d of [".", ...wsDirs]) { const wp = readAt(ref, pkgPath(d)); if (wp?.name) m.set(wp.name, { dir: d, pkg: wp }); } cache.set(ck, m); }
+          return cache.get(ck);
           }
           function parseVia(k, cmd, args, s) { if (globalThis.Bun?.[k]) return Bun[k].parse(s); const b = bunEval(`Bun.${k}.parse(d)`, s); return JSON.parse(b.status === 0 ? b.stdout : must(cmd, args, s)); }
           function parseJsonc(s) { return parseVia("JSONC", "node", ["-e", "process.exit(1)"], s); }
           function parseToml(s) { return parseVia("TOML", "python3", ["-c", "import json,sys,tomllib;sys.stdout.write(json.dumps(tomllib.load(sys.stdin.buffer)))"], s); }
           function parseYaml(s) { return parseVia("YAML", "ruby", ["-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.safe_load(STDIN.read, aliases: true))"], s); }
-          function gitShow(tagOrRef, filePath, isFull = false) {
-          const ref = isFull ? tagOrRef : `refs/tags/${tagOrRef}`, res = run("git", ["show", `${ref}:${filePath}`]);
+          function gitShow(r0, fp, full = false) {
+          const ref = full ? r0 : `refs/tags/${r0}`, res = run("git", ["show", `${ref}:${fp}`]);
           if (res.error) throw res.error;
           if (res.status === 0) return res.stdout;
-          const ex = run("git", ["cat-file", "-e", `${ref}:${filePath}`]);
-          if (ex.error || ex.status === 0) throw new Error(res.stderr || `Failed reading ${ref}:${filePath}`);
+          const ex = run("git", ["cat-file", "-e", `${ref}:${fp}`]);
+          if (ex.error || ex.status === 0) throw new Error(res.stderr || `Failed reading ${ref}:${fp}`);
           }
           function gitDiff(tag, paths = []) { return must("git", ["diff", "--name-only", `refs/tags/${tag}`, "HEAD", ...(paths.length ? ["--", ...paths] : [])]).split("\n").filter(Boolean); }
           function sha(v) { return crypto.createHash("sha256").update(stable(v)).digest("hex"); }

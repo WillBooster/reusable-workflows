@@ -271,8 +271,10 @@ await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
   assert.ok(updated.plugins[0][1].parserOpts.breakingHeaderPattern);
 });
 
-// 5. multi-semantic-release monorepo: routes rootFiles (including changed patch paths) exclusively to affected workspaces.
+// 5. multi-semantic-release monorepo: routes rootFiles (including changed patch paths) exclusively to affected workspaces,
+//    even when caller rootFiles.packages restricts a separate root file to another workspace.
 await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
+  const initialRoot = monorepoFiles({ oxlint: '1.0.0', patchTag: 'v1', semver: '7.8.0' });
   await commitFiles('feat: initial monorepo', {
     '.releaserc.json': releasercJson('@willbooster/wb'),
     'packages/cfg/package.json': JSON.stringify({ name: '@scope/cfg', scripts: {} }),
@@ -281,7 +283,8 @@ await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
       scripts: { build: 'build-ts app' },
       dependencies: { semver: '^7.8.0' },
     }),
-    ...monorepoFiles({ oxlint: '1.0.0', patchTag: 'v1', semver: '7.8.0' }),
+    'shared.json': '{"v":1}\n',
+    ...initialRoot,
   });
   tag('@scope/cfg@1.0.0');
   tag('@scope/cli@1.0.0');
@@ -291,7 +294,9 @@ await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
     monorepoFiles({ oxlint: '1.1.0', patchTag: 'v1', semver: '7.8.0' })
   );
   runRulesStep();
-  assert.equal((await readJson(cwd, 'package.json'))['multi-release'], undefined);
+  assert.deepEqual((await readJson(cwd, 'package.json'))['multi-release'], {
+    rootFiles: { files: ['shared.json'], packages: ['@scope/cfg'] },
+  });
 
   await commitFiles(
     'chore(deps): update local semver patch',
@@ -419,6 +424,7 @@ function monorepoFiles({ oxlint, patchTag, semver }) {
     'package.json': JSON.stringify({
       name: 'monorepo-root',
       private: true,
+      'multi-release': { rootFiles: { files: ['shared.json'], packages: ['@scope/cfg'] } },
       patchedDependencies,
       workspaces: ['packages/*'],
       devDependencies,
