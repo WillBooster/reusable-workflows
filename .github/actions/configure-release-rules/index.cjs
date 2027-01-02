@@ -59,7 +59,7 @@ function main() {
     applyForceAll(manifest, releaseCfg, usesMulti);
     return;
   }
-  if (releaseCfg.kind === 'unsupported') {
+  if (!usesMulti && releaseCfg.kind === 'unsupported') {
     prependAnalyzer(releaseCfg, DEP_PATCH_RULES);
     return;
   }
