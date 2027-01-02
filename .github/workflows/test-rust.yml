@@ -22,6 +22,11 @@ on:
       target_organization:
         required: false
         type: string
+      timeout_minutes:
+        default: 120
+        description: Time limit of the job that runs the tests.
+        required: false
+        type: number
       test_command:
         default: cargo check --locked --all-targets
         required: false
@@ -64,6 +69,7 @@ jobs:
     # When `pre` fails, run the tests: a job skipped because of a failed dependency satisfies a required check.
     if: ${{ !cancelled() && needs.pre.result != 'skipped' && (needs.pre.result == 'failure' || needs.pre.outputs.should_skip != 'true') }}
     runs-on: ${{ (inputs.runs_on && (toJSON(github.event.repository.private) == 'false' || (startsWith(inputs.runs_on, '[') && contains(fromJSON(inputs.runs_on), 'self-hosted'))) && fromJSON(inputs.runs_on)) || (toJSON(github.event.repository.private) == 'false' && 'ubuntu-latest') || fromJSON(format('["self-hosted", "{0}"]', inputs.ci_label)) }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
     env:
       CARGO_TERM_COLOR: always
     steps:
