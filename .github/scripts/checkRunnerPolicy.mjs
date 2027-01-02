@@ -11,7 +11,6 @@ const pullRequest = (title, login = app) => ({
   event: { pull_request: { title, user: { login } } },
   event_name: 'pull_request',
 });
-/** A push, for example to the branch for releases, which delivers every commit since the last release. */
 const push = (messages, actor = app) => ({
   ...enabled,
   actor,
