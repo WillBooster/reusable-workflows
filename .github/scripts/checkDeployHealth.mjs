@@ -20,6 +20,7 @@ await verifyVersionlessResponsesFail();
 await verifyMissingAndInvalidServerUrlHandling();
 await verifyExplicitPathUrlNormalizationAndShaMatching();
 await verifyTimeoutAbortsRemainingCandidates();
+await verifyDeadlineBoundsInFlightAndSubsequentCandidates();
 
 console.log('Checked post-deploy health probing, version locking, and Discord URL formatting.');
 
@@ -199,8 +200,8 @@ async function verifyVersionlessResponsesFail() {
     },
     async (origin) => {
       const rejected = await runHealthCheck({ SERVER_URL: origin, WB_VERSION: 'v1.0.0' }, [
-        '--retry-delay-ms=15',
-        '--poll-timeout-ms=45',
+        '--retry-delay-ms=100',
+        '--poll-timeout-ms=500',
       ]);
       assert.equal(rejected.code, 1, rejected.output);
       assert.match(
@@ -261,7 +262,7 @@ async function verifyExplicitPathUrlNormalizationAndShaMatching() {
           WB_VERSION: 'v2.4.0',
           GITHUB_SHA: SAMPLE_SHA,
         },
-        ['--retry-delay-ms=15', '--poll-timeout-ms=35']
+        ['--retry-delay-ms=100', '--poll-timeout-ms=500']
       );
       assert.equal(wrongSha.code, 1, wrongSha.output);
       assert.match(wrongSha.output, /Expected version v2\.4\.0, but got "1111111"/u);
@@ -291,7 +292,32 @@ async function verifyTimeoutAbortsRemainingCandidates() {
       assert.equal(result.code, 0, result.output);
       assert.deepEqual(paths, ['/api/ping', '/api/ping']);
       assert.match(result.output, /aborted due to timeout/u);
+      assert.match(result.output, /Retrying in 0\.01 seconds\.\.\./u);
       assert.match(result.output, /Health check passed on attempt \d+: .+\/api\/ping \(version: v4\.0\.0\)/u);
+    }
+  );
+}
+
+async function verifyDeadlineBoundsInFlightAndSubsequentCandidates() {
+  const paths = [];
+  await withServer(
+    (req, res) => {
+      paths.push(req.url);
+      if (req.url === '/api/ping') {
+        const timer = setTimeout(() => sendText(res, 404, 'Late Not Found'), 800);
+        req.socket.on('close', () => clearTimeout(timer));
+        return;
+      }
+      sendJson(res, 200, { version: 'v1.0.0' });
+    },
+    async (origin) => {
+      const result = await runHealthCheck({ SERVER_URL: origin, WB_VERSION: 'v1.0.0' }, ['--poll-timeout-ms=450']);
+      assert.equal(result.code, 1, result.output);
+      assert.ok(
+        paths.every((urlPath) => urlPath === '/api/ping'),
+        `Expected / never to be probed past deadline, got ${JSON.stringify(paths)}`
+      );
+      assert.match(result.output, /::error::Health check failed after \d+ attempts/u);
     }
   );
 }

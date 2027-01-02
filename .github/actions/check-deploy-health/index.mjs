@@ -26,11 +26,27 @@ function parseOptions(args) {
     requestTimeoutMs: DEFAULT_REQUEST_TIMEOUT_MS,
   };
   for (const arg of args) {
-    if (arg.startsWith('--poll-timeout-ms=')) options.pollTimeoutMs = Number(arg.split('=')[1]);
-    else if (arg.startsWith('--retry-delay-ms=')) options.retryDelayMs = Number(arg.split('=')[1]);
-    else if (arg.startsWith('--request-timeout-ms=')) options.requestTimeoutMs = Number(arg.split('=')[1]);
+    if (arg.startsWith('--poll-timeout-ms=')) {
+      options.pollTimeoutMs = parsePositiveMs(arg);
+    } else if (arg.startsWith('--retry-delay-ms=')) {
+      options.retryDelayMs = parseNonNegativeMs(arg);
+    } else if (arg.startsWith('--request-timeout-ms=')) {
+      options.requestTimeoutMs = parsePositiveMs(arg);
+    }
   }
   return options;
+}
+
+function parsePositiveMs(arg) {
+  const value = Number(arg.split('=')[1]);
+  if (!Number.isFinite(value) || value <= 0) throw new RangeError(`Expected positive number in ${arg}`);
+  return value;
+}
+
+function parseNonNegativeMs(arg) {
+  const value = Number(arg.split('=')[1]);
+  if (!Number.isFinite(value) || value < 0) throw new RangeError(`Expected non-negative number in ${arg}`);
+  return value;
 }
 
 function resolveConfig(env) {
@@ -63,10 +79,16 @@ async function pollDeploymentHealth(config, options) {
   const deadline = Date.now() + options.pollTimeoutMs;
   let lockedUrl;
   let attempt = 0;
-  let lastDiagnostic = 'no JSON version response';
-  while (attempt === 0 || Date.now() < deadline) {
+  let lastDiagnostic = 'poll deadline exceeded';
+  while (Date.now() < deadline) {
     attempt += 1;
-    const outcome = await probeAttempt(lockedUrl ? [lockedUrl] : config.candidateUrls, lockedUrl, config, options);
+    const outcome = await probeAttempt(
+      lockedUrl ? [lockedUrl] : config.candidateUrls,
+      lockedUrl,
+      config,
+      options,
+      deadline
+    );
     lockedUrl = outcome.lockedUrl;
     lastDiagnostic = outcome.lastDiagnostic;
     if (outcome.passedMessage) {
@@ -75,18 +97,22 @@ async function pollDeploymentHealth(config, options) {
     }
     const remainingMs = deadline - Date.now();
     if (remainingMs <= 0) break;
-    console.log(`Health check attempt ${attempt} failed (${lastDiagnostic}). Retrying in 5 seconds...`);
-    await sleep(Math.min(options.retryDelayMs, remainingMs));
+    const sleepMs = Math.min(options.retryDelayMs, remainingMs);
+    const retrySeconds = Number((sleepMs / 1000).toFixed(3));
+    console.log(`Health check attempt ${attempt} failed (${lastDiagnostic}). Retrying in ${retrySeconds} seconds...`);
+    await sleep(sleepMs);
   }
   console.log(`::error::Health check failed after ${attempt} attempts (${lastDiagnostic})`);
   return 1;
 }
 
-async function probeAttempt(urlsToProbe, initialLockedUrl, config, options) {
+async function probeAttempt(urlsToProbe, initialLockedUrl, config, options, deadline) {
   let lockedUrl = initialLockedUrl;
-  let lastDiagnostic = 'no JSON version response';
+  let lastDiagnostic = 'poll deadline exceeded';
   for (const url of urlsToProbe) {
-    const result = await probeSingleUrl(url, config, options.requestTimeoutMs);
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) break;
+    const result = await probeSingleUrl(url, config, Math.min(options.requestTimeoutMs, remainingMs), deadline);
     lastDiagnostic = result.diagnostic;
     if (result.kind === 'passed') {
       return { lockedUrl: url, lastDiagnostic, passedMessage: `${url} (version: ${result.version})` };
@@ -100,20 +126,23 @@ async function probeAttempt(urlsToProbe, initialLockedUrl, config, options) {
   return { lockedUrl, lastDiagnostic };
 }
 
-async function probeSingleUrl(url, config, requestTimeoutMs) {
+async function probeSingleUrl(url, config, timeoutMs, deadline) {
   let res;
   let body;
   try {
     res = await fetch(url, {
       headers: { 'cache-control': 'no-cache', connection: 'close' },
       redirect: 'follow',
-      signal: AbortSignal.timeout(requestTimeoutMs),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (res.ok) body = await res.text();
     else await res.body?.cancel().catch(() => {});
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return { kind: 'failed', abortAttempt: true, diagnostic: `${url} -> ${message}` };
+  }
+  if (Date.now() > deadline) {
+    return { kind: 'failed', abortAttempt: true, diagnostic: `${url} -> poll deadline exceeded` };
   }
   if (!res.ok) {
     return {
