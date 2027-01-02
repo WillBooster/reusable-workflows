@@ -377,7 +377,7 @@ jobs:
         # workflow with GITHUB_SHA reset to the default branch, which must never be
         # released. ls-remote's status is read un-piped with --exit-code (2 = ref absent;
         # anything else non-zero is a transport error, retried once then failed loudly —
-        # nothing has been released yet, so a re-run of the branch's latest run recovers cleanly).
+        # nothing has been released yet, so the run for the branch head recovers cleanly).
         run: |
           RELEASE_SHA=$(git rev-parse HEAD)
           echo "RELEASE_SHA=$RELEASE_SHA" >> "$GITHUB_ENV"
@@ -389,7 +389,7 @@ jobs:
               LS_OUT=$(ls_head) && rc=0 || rc=$?
             fi
             if [[ $rc -ne 0 && $rc -ne 2 ]]; then
-              echo "::error::Could not read refs/heads/$GITHUB_REF_NAME on origin (git ls-remote exited $rc); nothing has been released — re-run the latest Release run for $GITHUB_REF_NAME."
+              echo "::error::Could not read refs/heads/$GITHUB_REF_NAME on origin (git ls-remote exited $rc); nothing has been released. Re-run the latest Release run for the head of $GITHUB_REF_NAME, or push a commit to $GITHUB_REF_NAME when no run exists for it."
               exit 1
             fi
             REMOTE_HEAD=$(printf '%s' "$LS_OUT" | cut -f1)
