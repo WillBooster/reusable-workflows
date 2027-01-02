@@ -11,33 +11,48 @@ const pullRequest = (title, login = app) => ({
   event: { pull_request: { title, user: { login } } },
   event_name: 'pull_request',
 });
-const push = (message, actor = app, ref_name = 'main') => ({
+const push = (message, actor = app, author = actor) => ({
   ...enabled,
   actor,
-  event: { head_commit: { message } },
+  event: { commits: [{ author: { name: author }, message }], head_commit: { author: { name: author }, message } },
   event_name: 'push',
-  ref_name,
+  ref_name: 'main',
+});
+/** A push to the branch for releases, which delivers every commit since the last release. */
+const release = (commits, actor = app) => ({
+  ...push('', actor),
+  event: {
+    commits: commits.map(([message, name]) => ({ author: { name }, message })),
+    head_commit: { author: { name: commits.at(-1)[1] }, message: commits.at(-1)[0] },
+  },
+  ref_name: 'release',
 });
 const high = 'fix(deps): resolve high vulnerabilities';
 const low = 'fix(deps): resolve medium and low vulnerabilities';
-const repairWorkflows = new Set(['deploy.yml', 'release.yml', 'test-rust.yml', 'test.yml']);
+const revert = 'revert: restore the dependencies before the last vulnerability repair';
+const repairWorkflows = new Set(['deploy.yml', 'release.yml', 'semantic-pr.yml', 'test-rust.yml', 'test.yml']);
 const repairRuns = {
   'a repair': pullRequest(high),
   'a repair that somebody else pushed to': { ...pullRequest(high), actor: 'somebody' },
+  'a revert of a repair': pullRequest(revert),
   'a merged repair': push(`${high} (#1)`),
+  'a merged revert': push(`${revert} (#2)`),
+  'a release of a repair': release([[high, app]]),
+  'a release of a repair that ends with other changes': release([
+    [high, app],
+    [low, app],
+    ['feat: add a page', 'somebody'],
+  ]),
   "an agent's repair": pullRequest('chore(deps): pin zod to 4.6.6'),
 };
-const dispatch = (actor = app) => ({ ...enabled, actor, event_name: 'workflow_dispatch', ref_name: 'main' });
-/** The App starts a release by itself, or moves the branch for releases, only to deliver repairs of high vulnerabilities. */
-const releaseWorkflows = new Set(['deploy.yml', 'release.yml']);
-const releaseRuns = {
-  'a release that ends with a medium or low repair': push(`${low} (#2)`, app, 'release'),
-  'a release that ends with another change': push('feat: add a page (#3)', app, 'release'),
-  'a release that the App starts': dispatch(),
-};
 const ordinaryRuns = {
-  "another person's release": push(high, 'somebody', 'release'),
-  'a deployment that a workflow starts': dispatch('github-actions[bot]'),
+  "another person's release": release([[high, app]], 'somebody'),
+  "the App's release without a repair": release([
+    ['chore(deps): update dependency zod', 'renovate[bot]'],
+    ['fix: retry a busy service', 'somebody'],
+  ]),
+  "another author's change that the App merges": push('chore(deps): update dependency zod', app, 'renovate[bot]'),
+  'a run that the App dispatches': { ...enabled, actor: app, event_name: 'workflow_dispatch', ref_name: 'main' },
 
   "another author's pull request": pullRequest(high, 'somebody'),
   "another person's push": push(high, 'somebody'),
@@ -132,7 +147,7 @@ for (const file of fs.readdirSync('.github/workflows').filter((name) => name.end
         const message = `${file}:${name} sends ${description} to the runners for repairs`;
         assert.notEqual(evaluate(visibility, {}, context), 'repair', message);
       }
-      for (const runs_on of name === 'pre' ? [] : unsuitableInputs) {
+      for (const runs_on of name !== 'pre' && 'runs_on' in defaults ? unsuitableInputs : []) {
         assert.deepEqual(evaluate(true, { runs_on }, pullRequest(high)), JSON.parse(runs_on), `${file}:${name}`);
       }
       for (const ci_label of name !== 'pre' && 'ci_label' in defaults ? unsuitableLabels : []) {
@@ -143,8 +158,8 @@ for (const file of fs.readdirSync('.github/workflows').filter((name) => name.end
         const labels = evaluate(true, { cpu_arch: 'ARM64' }, pullRequest(high));
         assert.deepEqual(labels, ['self-hosted', defaults.ci_label, 'ARM64'], `${file}:${name} ignores cpu_arch`);
       }
-      const preferred = releaseWorkflows.has(file) ? { ...repairRuns, ...releaseRuns } : repairRuns;
-      for (const [description, context] of Object.entries(preferred)) {
+      for (const [description, context] of Object.entries(repairRuns)) {
+        if (file === 'semantic-pr.yml' && context.event_name !== 'pull_request') continue;
         for (const runs_on of ['', '["self-hosted","Linux","X64","large"]']) {
           const message = `${file}:${name} does not send ${description} to the runners for repairs`;
           assert.equal(evaluate(true, { runs_on }, context), 'repair', message);
