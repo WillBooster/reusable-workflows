@@ -59,6 +59,10 @@ function main() {
     applyForceAll(manifest, releaseCfg, usesMulti);
     return;
   }
+  if (releaseCfg.kind === 'unsupported') {
+    prependAnalyzer(releaseCfg, DEP_PATCH_RULES);
+    return;
+  }
 
   const state = createRepoState(manifest, releaseCfg.effective);
   if (usesMulti) {

@@ -223,9 +223,10 @@ await withRepo(async ({ commitFiles, cwd, runBuildStep, runReleaseStep, runRules
 await withRepo(async ({ commitFiles, cwd, git, runReleaseStep, runRulesStep, tag }) => {
   await commitFiles('feat: code config and extends refusal on default branch vs forced local plugins', {
     'package.json': JSON.stringify({ name: 'extended-service', private: true }),
-    'release.config.cjs': 'require("node:fs").writeFileSync("ran", "1"); module.exports = { branches: ["main"] };\n',
+    'release.config.cjs':
+      'require("node:fs").writeFileSync("ran", "1"); module.exports = { branches: ["main"], tagFormat: "${version}" };\n',
   });
-  tag('v1.0.0');
+  tag('1.0.0');
   await commitFiles('build(deps): update container digest', { Dockerfile: 'FROM oven/bun:1.5.1\n' });
   const codeOut = runRulesStep({ runner: 'node' });
   assert.match(codeOut, /Cannot safely augment release configuration in release\.config\.cjs/u);
@@ -234,13 +235,16 @@ await withRepo(async ({ commitFiles, cwd, git, runReleaseStep, runRulesStep, tag
 
   git('rm', '--quiet', 'release.config.cjs');
   await commitFiles('chore: switch to .config/releaserc.json with extends', {
-    '.config/releaserc.json': JSON.stringify({ extends: './shared-release.cjs' }),
+    '.config/releaserc.json': JSON.stringify({ extends: './shared-release.cjs', tagFormat: '${version}' }),
   });
   assert.match(
     runRulesStep({ runner: 'node' }),
     /Cannot safely augment release configuration in \.config\/releaserc\.json/u
   );
-  assert.deepEqual(await readJson(cwd, '.config/releaserc.json'), { extends: './shared-release.cjs' });
+  assert.deepEqual(await readJson(cwd, '.config/releaserc.json'), {
+    extends: './shared-release.cjs',
+    tagFormat: '${version}',
+  });
 
   await commitFiles('chore: add local plugins alongside extends', {
     '.config/releaserc.json': JSON.stringify({
