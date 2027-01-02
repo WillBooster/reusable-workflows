@@ -1,0 +1,34 @@
+name: Configure release rules
+description: >-
+  Configure semantic-release and multi-semantic-release so release-branch and manual runs release
+  every unreleased commit as at least a patch, and default-branch runs release dependency updates
+  while skipping dev-only updates in grammar repositories.
+inputs:
+  force-all:
+    description: "'true' when every unreleased commit must release at least a patch."
+    default: 'false'
+    required: false
+  runner:
+    description: Package-manager runner selected for the repository ('bun' or 'yarn').
+    default: node
+    required: false
+  trigger-deploy-workflow:
+    description: Name of the deploy workflow triggered after a release, when configured.
+    default: ''
+    required: false
+runs:
+  using: composite
+  steps:
+    - name: Configure release rules
+      shell: bash
+      env:
+        FORCE_ALL: ${{ inputs.force-all }}
+        GITHUB_TOKEN: ${{ github.token }}
+        RUNNER_KIND: ${{ inputs.runner }}
+        TRIGGER_DEPLOY_WORKFLOW: ${{ inputs.trigger-deploy-workflow }}
+      run: |
+        if [[ "$RUNNER_KIND" == "bun" ]]; then
+          bun "$GITHUB_ACTION_PATH/index.cjs"
+        else
+          node "$GITHUB_ACTION_PATH/index.cjs"
+        fi

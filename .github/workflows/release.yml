@@ -357,7 +357,13 @@ jobs:
           path: ${{ inputs.artifact_path || '.tmp/release-artifacts' }}
       - if: ${{ !inputs.skip_build }}
         name: Build
-        run: if [[ "$(cat package.json)" == *'"build":'* ]]; then ${{ steps.env-info.outputs.runner }} run build; fi
+        run: |
+          node -e 'const fs = require("node:fs"); if (!fs.existsSync("package.json")) process.exit(1); let s; try { s = JSON.parse(fs.readFileSync("package.json", "utf8").replace(/^\uFEFF/, "")).scripts; } catch (e) { console.error(`::error::Cannot parse package.json: ${e.message}`); process.exit(2); } process.exit(typeof s?.build === "string" ? 0 : 1)' && rc=0 || rc=$?
+          if [[ $rc -eq 0 ]]; then
+            ${{ steps.env-info.outputs.runner }} run build
+          elif [[ $rc -ne 1 ]]; then
+            exit $rc
+          fi
         env:
           # The consumer build script loads env vars through wb/fnox (step-scoped; see the fnox
           # check step above).
@@ -421,7 +427,7 @@ jobs:
         run: |
           node -e '
             const fs = require("node:fs");
-            const read = (path) => (fs.existsSync(path) ? JSON.parse(fs.readFileSync(path, "utf8")) : {});
+            const read = (path) => (fs.existsSync(path) ? JSON.parse(fs.readFileSync(path, "utf8").replace(/^\uFEFF/, "")) : {});
             const { release, scripts } = read("package.json");
             // semantic-release publishes to npm unless a plugin list says otherwise.
             const configured = (release ?? read(".releaserc.json")).plugins ?? ["@semantic-release/npm"];
@@ -469,54 +475,30 @@ jobs:
         env:
           FILE_CONTENT_1: ${{ secrets.FILE_CONTENT_1 }}
           FILE_PATH_1: ${{ inputs.file_path_1 }}
-      # A push to `release` and a manual run each ask for a release of everything unreleased, which may be only
-      # commits (e.g. `chore(deps):` security updates) that a push to the default branch must not release. A run that a
-      # release itself dispatches to continue after a pending one is no such request.
-      - if: ${{ steps.stale-check.outputs.stale != 'true' && (github.ref == 'refs/heads/release' || (github.event_name == 'workflow_dispatch' && github.actor != 'github-actions[bot]')) }}
-        name: Make every unreleased commit release at least a patch
-        # semantic-release takes the highest release type of all analyzers, so the added one never lowers what the
-        # caller's rules decide. It comes first, with rules for every release type, because a package's own release
-        # configuration may take over only the first analyzer.
-        run: |
-          node --input-type=commonjs -e '
-            const fs = require("node:fs");
-            // The tool passes only the commits in the directory of a package to its analyzer. This also releases each
-            // package whose root lockfile changed since its last release, as what it bundles may have changed.
-            const manifest = JSON.parse(fs.readFileSync("package.json", "utf8"));
-            if ({ ...manifest.dependencies, ...manifest.devDependencies }["@anolilab/multi-semantic-release"]) {
-              // The tool reads only the first settings it finds, so adding some here would disable those in a file.
-              const settings = manifest["multi-release"];
-              const file = !settings && fs.readdirSync(".").find((name) => /^(\.multi-releaserc|multi-release\.config\.)/.test(name));
-              if (file) {
-                console.log(`::warning::Move the settings in ${file} to "multi-release" in package.json to release packages for a changed bun.lock.`);
-              } else {
-                const files = [...(settings?.rootFiles?.files ?? []), "bun.lock"];
-                manifest["multi-release"] = { ...settings, rootFiles: { ...settings?.rootFiles, files } };
-                fs.writeFileSync("package.json", JSON.stringify(manifest, undefined, 2));
-              }
-            }
-            const path = ".releaserc.json";
-            const config = fs.existsSync(path) ? JSON.parse(fs.readFileSync(path, "utf8")) : {};
-            const analyzer = "@semantic-release/commit-analyzer";
-            const options = config.plugins?.map((plugin) => [plugin].flat()).find(([name]) => name === analyzer)?.[1];
-            // Without either, the analyzer does not see the breaking change in a header such as "feat!: x".
-            if (options?.preset !== "conventionalcommits" && !options?.parserOpts?.breakingHeaderPattern) {
-              console.log(`::warning::No analyzer options in ${path} say how to parse breaking headers, so the commits of this release follow only the rules of the repository.`);
-              process.exit();
-            }
-            const releaseRules = [{ breaking: true, release: "major" }, { type: "feat", release: "minor" }, { release: "patch" }];
-            config.plugins = [[analyzer, { ...options, releaseRules }], ...config.plugins];
-            fs.writeFileSync(path, JSON.stringify(config, undefined, 2));
-          '
+      # A push to `release` and a manual run each ask for a release of everything unreleased; a run that a release
+      # itself dispatches to continue after a pending one is no such request. On a push or continuation dispatch on the
+      # default branch, `chore(deps*)` and `build(deps*)` commits also release at least a patch, except in grammar
+      # repositories whose published manifest dependencies and crate dependencies did not change since the last tag.
+      - if: ${{ steps.stale-check.outputs.stale != 'true' && (github.ref == 'refs/heads/release' || (github.event_name == 'workflow_dispatch' && github.actor != 'github-actions[bot]') || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.event.repository.default_branch && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))) }}
+        id: release-rules
+        name: Make unreleased commits or runtime dependency updates release at least a patch
+        uses: WillBooster/reusable-workflows/.github/actions/configure-release-rules@main
+        with:
+          force-all: ${{ github.ref == 'refs/heads/release' || (github.event_name == 'workflow_dispatch' && github.actor != 'github-actions[bot]') }}
+          runner: ${{ steps.env-info.outputs.runner }}
+          trigger-deploy-workflow: ${{ inputs.trigger_deploy_workflow }}
       - if: ${{ steps.stale-check.outputs.stale != 'true' }}
         name: Release
         id: release
         run: |
-          if [[ "$(cat package.json)" == *'"release":'* ]]; then
+          node -e 'const fs = require("node:fs"); if (!fs.existsSync("package.json")) process.exit(1); let s; try { s = JSON.parse(fs.readFileSync("package.json", "utf8").replace(/^\uFEFF/, "")).scripts; } catch (e) { console.error(`::error::Cannot parse package.json: ${e.message}`); process.exit(2); } process.exit(typeof s?.release === "string" ? 0 : 1)' && rc=0 || rc=$?
+          if [[ $rc -eq 0 ]]; then
             ${{ steps.env-info.outputs.runner }} run release
-          else
+          elif [[ $rc -eq 1 ]]; then
             # Because the latest semantic-release doesn't work on Bun
             node node_modules/semantic-release/bin/semantic-release.js
+          else
+            exit $rc
           fi
         env:
           # The consumer release script loads env vars through wb/fnox (step-scoped; see the
