@@ -101,7 +101,7 @@ function createRepoState(manifest, effectiveRelease) {
       name === '@willbooster/wb' ||
       name === '@willbooster/wb/release-plugin'
   );
-  const tracked = runMust('git', ['ls-files']).split('\n').filter(Boolean);
+  const tracked = runMust('git', ['ls-files', '-z']).split('\0').filter(Boolean);
   const trackedSet = new Set(tracked);
   const tags = runMust('git', ['tag', '--merged', 'HEAD']).split('\n').filter(Boolean);
   const bunLock = fs.existsSync(BUN_LOCK) ? parseJsonc(readText(BUN_LOCK)) : undefined;
@@ -271,13 +271,14 @@ function readCommitTouchedFiles(state, sha) {
       'diff-tree',
       '--no-commit-id',
       '--name-only',
+      '-z',
       '-r',
       '--root',
       '-m',
       '--first-parent',
       sha,
     ]);
-    state.cache.set(key, out.split('\n').filter(Boolean));
+    state.cache.set(key, out.split('\0').filter(Boolean));
   }
   return state.cache.get(key);
 }

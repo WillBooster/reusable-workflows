@@ -52,8 +52,10 @@ function parseRcOrYaml(text) {
   }
 }
 
+const YAML_FALLBACK_ARGS = ['-ryaml', '-rjson', '-e', 'puts JSON.generate(YAML.safe_load(STDIN.read, aliases: true))'];
+
 function parseJsonc(text) {
-  return parseViaBunOrFallback('JSONC', 'node', ['-e', 'process.exit(1)'], text);
+  return parseViaBunOrFallback('JSONC', 'ruby', YAML_FALLBACK_ARGS, text);
 }
 
 function parseToml(text) {
@@ -69,12 +71,7 @@ function parseToml(text) {
 }
 
 function parseYaml(text) {
-  return parseViaBunOrFallback(
-    'YAML',
-    'ruby',
-    ['-ryaml', '-rjson', '-e', 'puts JSON.generate(YAML.safe_load(STDIN.read, aliases: true))'],
-    text
-  );
+  return parseViaBunOrFallback('YAML', 'ruby', YAML_FALLBACK_ARGS, text);
 }
 
 function parseViaBunOrFallback(kind, fallbackCmd, fallbackArgs, text) {
@@ -90,8 +87,8 @@ function evalInBun(expr, input) {
 }
 
 function gitChangedFiles(tag, paths = []) {
-  const args = ['diff', '--name-only', `refs/tags/${tag}`, 'HEAD', ...(paths.length > 0 ? ['--', ...paths] : [])];
-  return runMust('git', args).split('\n').filter(Boolean);
+  const args = ['diff', '--name-only', '-z', `refs/tags/${tag}`, 'HEAD', ...(paths.length > 0 ? ['--', ...paths] : [])];
+  return runMust('git', args).split('\0').filter(Boolean);
 }
 
 function gitShow(tagOrRef, filePath, isFullRef = false) {

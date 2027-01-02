@@ -46,6 +46,12 @@ const SEARCH_PLACES = [
 const RELATIVE_EXTS = ['', '.js', '.mjs', '.cjs', '.json', '.yml', '.yaml'];
 const CFG_MARKER = '\n__RFL_RELEASE_CFG__:';
 const ESM_LOADER_SCRIPT = `
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const EXTS = ['.js', '.mjs', '.cjs', '.json'];
+const req = createRequire(pathToFileURL(path.resolve(process.cwd(), 'noop.js')).href);
 const isPlain = (v) => {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
   const p = Object.getPrototypeOf(v);
@@ -57,10 +63,38 @@ const isSer = (v) => {
   if (Array.isArray(v)) return v.every(isSer);
   return isPlain(v) && Object.values(v).every(isSer);
 };
-const mod = await import(process.env.RFL_SPEC);
-const cfg = isPlain(mod?.default) ? mod.default : mod;
+const loadSpec = async (id) => {
+  try {
+    return await import(id);
+  } catch (err) {
+    if (err?.code === 'ERR_IMPORT_ATTRIBUTE_MISSING' || err?.code === 'ERR_IMPORT_ASSERTION_TYPE_MISSING') {
+      try {
+        return await import(id, { with: { type: 'json' } });
+      } catch {
+        try {
+          return { default: req(id) };
+        } catch {
+          return undefined;
+        }
+      }
+    }
+    return undefined;
+  }
+};
+const spec = process.env.RFL_SPEC;
+let mod = await loadSpec(spec);
+if (!mod && !spec.startsWith('file:') && !spec.startsWith('#')) {
+  for (const sfx of [...EXTS, ...EXTS.map((e) => '/index' + e)]) {
+    mod = await loadSpec(spec + sfx);
+    if (mod) break;
+  }
+}
+if (!mod) process.exit(2);
+const cfg = mod.default !== undefined ? mod.default : mod;
 if (!isPlain(cfg)) process.exit(2);
-if (cfg.plugins !== undefined && (!Array.isArray(cfg.plugins) || !isSer(cfg.plugins))) process.exit(2);
+if (cfg.plugins !== undefined && cfg.plugins !== null && (!Array.isArray(cfg.plugins) || !isSer(cfg.plugins))) {
+  process.exit(2);
+}
 process.stdout.write(${JSON.stringify(CFG_MARKER)} + JSON.stringify(cfg));
 `;
 
@@ -214,7 +248,7 @@ function loadExtendedConfig(workingDir, spec, seen) {
   const key = localFile ?? `pkg:${path.resolve(workingDir)}:${spec}`;
   if (seen.has(key)) return { ok: false };
   const loaded = localFile ? loadLocalShareFile(workingDir, localFile) : loadCodeModuleEsm(workingDir, spec);
-  if (!isPlainObject(loaded)) return { ok: false };
+  if (!isPlainObject(loaded) || hasRelativeSharePlugin(loaded.plugins)) return { ok: false };
   const nextSeen = new Set(seen);
   nextSeen.add(key);
   return resolveEffectiveConfig(loaded, workingDir, nextSeen);
@@ -254,6 +288,16 @@ function loadCodeModuleEsm(workingDir, specifier) {
   } catch {
     return undefined;
   }
+}
+
+function hasRelativeSharePlugin(plugins) {
+  if (!Array.isArray(plugins)) return false;
+  return plugins.some((item) => {
+    const name = [item].flat()[0];
+    return (
+      typeof name === 'string' && (name === '.' || name === '..' || name.startsWith('./') || name.startsWith('../'))
+    );
+  });
 }
 
 function isSerializablePlugins(plugins) {

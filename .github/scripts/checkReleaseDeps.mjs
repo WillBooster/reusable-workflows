@@ -220,8 +220,10 @@ await withRepo(async ({ commitFiles, cwd, runBuildStep, runReleaseStep, runRules
 });
 
 await withRepo(async ({ commitFiles, cwd, runReleaseStep, runRulesStep, tag }) => {
-  await commitFiles('feat: nested .config/releaserc.json with conditional ESM extends, extensionless .cjs, and decoy', {
-    '.config/releaserc.json': JSON.stringify({ extends: ['./shared-release', 'cond-share'] }),
+  await commitFiles('feat: nested .config/releaserc.json with conditional ESM extends, subpaths, and decoy', {
+    '.config/releaserc.json': JSON.stringify({
+      extends: ['./shared-release', 'cond-share', 'sub-share/config', 'sub-share/dir'],
+    }),
     '.config/shared-release.cjs':
       'module.exports = { plugins: ["@semantic-release/commit-analyzer", "@semantic-release/npm"] };\n',
     'package.json': JSON.stringify({ name: 'extended-service', private: true }),
@@ -240,12 +242,19 @@ await withRepo(async ({ commitFiles, cwd, runReleaseStep, runRulesStep, tag }) =
     path.join(cwd, 'node_modules/cond-share/cjs.cjs'),
     'module.exports = { plugins: ["@semantic-release/commit-analyzer", "@semantic-release/npm"] };\n'
   );
+  await fs.mkdir(path.join(cwd, 'node_modules/sub-share/dir'), { recursive: true });
+  await fs.writeFile(path.join(cwd, 'node_modules/sub-share/package.json'), JSON.stringify({ name: 'sub-share' }));
+  await fs.writeFile(
+    path.join(cwd, 'node_modules/sub-share/config.cjs'),
+    'module.exports = { tagFormat: "v${version}" };\n'
+  );
+  await fs.writeFile(path.join(cwd, 'node_modules/sub-share/dir/index.cjs'), 'module.exports = { ci: true };\n');
   tag('v1.0.0');
   await commitFiles('build(deps): update container digest', { Dockerfile: 'FROM oven/bun:1.5.1\n' });
   runRulesStep({ runner: 'node' });
   await assert.rejects(fs.access(path.join(cwd, '.releaserc.json')));
   const updated = await readJson(cwd, '.config/releaserc.json');
-  assert.deepEqual(updated.extends, ['./shared-release', 'cond-share']);
+  assert.deepEqual(updated.extends, ['./shared-release', 'cond-share', 'sub-share/config', 'sub-share/dir']);
   assert.equal(updated.plugins.length, 3);
   assert.equal(updated.plugins.includes('@semantic-release/npm'), false);
   assert.equal(await runReleaseStep(), 'ran-fallback-semantic-release\n');
@@ -263,7 +272,7 @@ await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
   await commitFiles('docs: bump shared.json for cfg', { 'shared.json': '{"v":2}\n' });
   await commitFiles('chore(deps)!: breaking cfg-only tooling update', {
     ...monorepoFiles({ minimist: '1.2.7', oxlint: '2.0.0', patchTag: 'v1' }),
-    'packages/cfg/package.json': JSON.stringify({ name: '@scope/cfg', devDependencies: { oxlint: '2.0.0' } }),
+    'packages/cfg/patches/résolution.patch': 'cfg-only non-ascii patch\n',
   });
   await commitFiles('chore(deps)!: empty breaking note', {});
   await commitFiles('chore(deps): update local semver patch', {
@@ -279,7 +288,7 @@ await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
     ['cfg', 'cli', 'util', 'core'].map((n) => patchAnalyze(`packages/${n}`).release),
     ['major', 'patch', 'patch', null]
   );
-  assert.equal(patchAnalyze('packages/cli').notes.includes('packages/cfg/package.json'), false);
+  assert.equal(patchAnalyze('packages/cli').notes.includes('résolution.patch'), false);
   assert.match(patchAnalyze('packages/cli').notes, /patches\/semver@7\.8\.0\.patch/u);
   for (const tagName of ['v2.0.0', '@scope/cli@2.0.0', '@scope/util@2.0.0']) tag(tagName);
 
@@ -290,10 +299,10 @@ await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
   runRulesStep();
   assert.equal((await readJson(cwd, '.releaserc.json')).plugins.length, 2);
 
-  await commitFiles('chore(deps): lock file maintenance', {
-    ...monorepoFiles({ minimist: '1.2.8', oxlint: '1.0.0', patchTag: 'v2' }),
-    'packages/cfg/package.json': JSON.stringify({ name: '@scope/cfg', devDependencies: { oxlint: '2.0.0' } }),
-  });
+  await commitFiles(
+    'chore(deps): lock file maintenance',
+    monorepoFiles({ minimist: '1.2.8', oxlint: '1.0.0', patchTag: 'v2' })
+  );
   runRulesStep();
   const lockAnalyze = await loadWorkspacePlugin(cwd);
   assert.deepEqual(
