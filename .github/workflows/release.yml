@@ -86,6 +86,11 @@ jobs:
       # step-scoped only to the steps that actually run fnox (the check-fnox-secrets action and
       # the consumer script steps), so dependency lifecycle scripts run by the installs and the
       # lifecycle replay below can never read the long-lived age identity (#458).
+      # A private repository's run can wait long for a self-hosted runner, so it releases the current branch head: with
+      # the run's own commit, every merge during the wait would make it stale. The empty value checks out that commit.
+      # Public repositories need it because npm provenance names it as the source, an artifact because it was built from
+      # it, and a deletion push because its branch no longer exists.
+      CHECKOUT_REF: ${{ toJSON(github.event.repository.private) == 'true' && !inputs.artifact_name && !github.event.deleted && github.ref || '' }}
       HAS_DISCORD_WEBHOOK_URL: ${{ !!secrets.DISCORD_WEBHOOK_URL }}
       HAS_FILE_CONTENT_1: ${{ !!secrets.FILE_CONTENT_1 }}
       # Any registry token (VERDACCIO_PUBLISH_TOKEN included) triggers the registry-config
@@ -121,6 +126,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+          ref: ${{ env.CHECKOUT_REF }}
       # This runs before anything is generated in the working tree, which the rebuilding
       # checkout deletes.
       - name: Check that the checkout has the full history
@@ -152,6 +158,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+          ref: ${{ env.CHECKOUT_REF }}
       - name: Check version files
         id: check-ver
         run: |
@@ -341,10 +348,10 @@ jobs:
           # check step above).
           FNOX_AGE_KEY: ${{ secrets.FNOX_AGE_KEY }}
           GITHUB_TOKEN: ${{ github.token }}
-      # After waiting in the concurrency queue, a run can be older than the branch head a
-      # later run already released from; releasing from the stale checkout could publish a
+      # A run can be older than the branch head a later run already released from, because the head moved during the
+      # build or the run waited with its own commit checked out; releasing from the stale checkout could publish a
       # lower version after a higher one. GitHub does not guarantee queue ordering, so skip
-      # whenever the remote branch head has moved past this run's commit. A head moved by a
+      # whenever the remote branch head has moved past the checked-out commit. A head moved by a
       # push that creates no run (e.g. [skip ci]) only defers this commit's release to the
       # next run: semantic-release does not release from a commit behind the branch head
       # anyway, and the next release includes every unreleased commit.
@@ -357,6 +364,8 @@ jobs:
         # anything else non-zero is a transport error, retried once then failed loudly —
         # nothing has been released yet, so a re-run recovers cleanly).
         run: |
+          RELEASE_SHA=$(git rev-parse HEAD)
+          echo "RELEASE_SHA=$RELEASE_SHA" >> "$GITHUB_ENV"
           if [[ "$GITHUB_REF" == refs/heads/* ]]; then
             ls_head() { git ls-remote --exit-code origin "refs/heads/$GITHUB_REF_NAME"; }
             LS_OUT=$(ls_head) && rc=0 || rc=$?
@@ -375,12 +384,12 @@ jobs:
             elif [[ $rc -eq 2 ]]; then
               echo "::warning::Skipping the release: $GITHUB_REF_NAME was deleted."
               echo "stale=true" >> "$GITHUB_OUTPUT"
-            elif [[ "$REMOTE_HEAD" != "$GITHUB_SHA" && "$GITHUB_RUN_ATTEMPT" != "1" ]]; then
+            elif [[ "$REMOTE_HEAD" != "$RELEASE_SHA" && "$GITHUB_RUN_ATTEMPT" != "1" ]]; then
               : # The successor run may have finished before this re-run's failure was fixed, so
               : # skipping could leave the commit unreleased without anyone noticing.
               echo "::error::This re-run cannot release: $GITHUB_REF_NAME moved to $REMOTE_HEAD, and semantic-release does not release from an older commit. Re-run the latest Release run for $REMOTE_HEAD instead, or push a commit to $GITHUB_REF_NAME when no run exists for it."
               exit 1
-            elif [[ "$REMOTE_HEAD" != "$GITHUB_SHA" ]]; then
+            elif [[ "$REMOTE_HEAD" != "$RELEASE_SHA" ]]; then
               echo "::warning::Skipping the release: $GITHUB_REF_NAME moved to $REMOTE_HEAD; the next release from $REMOTE_HEAD or a later commit includes this commit's changes (push a commit when no run is pending)."
               echo "stale=true" >> "$GITHUB_OUTPUT"
             fi
@@ -520,12 +529,12 @@ jobs:
         run: |
           git fetch --prune --prune-tags --tags --force || { sleep 5; git fetch --prune --prune-tags --tags --force; } || true
           git tag --list | sort > "$RUNNER_TEMP/tags-after-rerun.txt"
-          # Only a new tag at GITHUB_SHA or a descendant is this attempt's release.
-          git tag --contains "$GITHUB_SHA" | sort > "$RUNNER_TEMP/tags-covering-sha.txt"
+          # Only a new tag at RELEASE_SHA or a descendant is this attempt's release.
+          git tag --contains "$RELEASE_SHA" | sort > "$RUNNER_TEMP/tags-covering-sha.txt"
           NEW_COVERING_TAGS=$(comm -13 "$RUNNER_TEMP/tags-before-release.txt" "$RUNNER_TEMP/tags-after-rerun.txt" | comm -12 - "$RUNNER_TEMP/tags-covering-sha.txt")
           COVERING_TAGS=$(tr '\n' ' ' < "$RUNNER_TEMP/tags-covering-sha.txt")
           if [[ -z "$NEW_COVERING_TAGS" && -n "$COVERING_TAGS" ]]; then
-            echo "::error::This re-run released nothing because ${COVERING_TAGS% } already covers $GITHUB_SHA. If an earlier attempt pushed it and then failed: when it published and only a later step failed, keep the tag (if that step was the deploy dispatch, run \`gh workflow run <deploy workflow> --ref <tag>\`; a failed announcement needs nothing re-run); when it published only partly, complete the remaining publish steps manually; when no publish step ran, delete the tag and its refs/notes/semantic-release-<tag> ref and re-run."
+            echo "::error::This re-run released nothing because ${COVERING_TAGS% } already covers $RELEASE_SHA. If an earlier attempt pushed it and then failed: when it published and only a later step failed, keep the tag (if that step was the deploy dispatch, run \`gh workflow run <deploy workflow> --ref <tag>\`; a failed announcement needs nothing re-run); when it published only partly, complete the remaining publish steps manually; when no publish step ran, delete the tag and its refs/notes/semantic-release-<tag> ref and re-run."
             exit 1
           fi
         env:
@@ -545,8 +554,8 @@ jobs:
         # which prefers annotated tags and can hide semantic-release's lightweight tag
         # behind an annotated one on the same commit) identifies the created tag. Tag names
         # may contain shell metacharacters, so they reach later scripts only via env.
-        # A new tag counts as this run's when its commit is GITHUB_SHA or a descendant of it
-        # (release scripts like `npm version` tag a commit they create on top of GITHUB_SHA);
+        # A new tag counts as this run's when its commit is RELEASE_SHA or a descendant of it
+        # (release scripts like `npm version` tag a commit they create on top of RELEASE_SHA);
         # pre-existing tags point at ancestors and never match. Multiple tags are kept
         # space-joined (refnames cannot contain spaces): multi-semantic-release tags every
         # workspace package on the same commit. The qualified ref + --end-of-options keeps
@@ -562,7 +571,7 @@ jobs:
           UNRESOLVED_TAGS=''
           while IFS= read -r tag; do
             TAG_COMMIT=$(git rev-parse --verify --end-of-options "refs/tags/$tag^{commit}" 2>/dev/null) || continue
-            git merge-base --is-ancestor "$GITHUB_SHA" "$TAG_COMMIT" 2>/dev/null || continue
+            git merge-base --is-ancestor "$RELEASE_SHA" "$TAG_COMMIT" 2>/dev/null || continue
             # Only remotely published tags count: a release script may tag locally and then
             # fail to push, and `gh workflow run --ref` cannot resolve a local-only tag.
             # ls-remote --exit-code returns 2 for a missing ref; any other failure is a
