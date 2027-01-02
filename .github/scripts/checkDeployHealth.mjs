@@ -1,12 +1,24 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import http from 'node:http';
+import path from 'node:path';
 
 import { data, Evaluator, Lexer, Parser } from '@actions/expressions';
 
 const SAMPLE_SHA = 'abcdef1234567890abcdef1234567890abcdef12';
+const ISOLATED_GIT_ENV = {
+  ...process.env,
+  GIT_AUTHOR_EMAIL: 'test@example.com',
+  GIT_AUTHOR_NAME: 'test',
+  GIT_COMMITTER_EMAIL: 'test@example.com',
+  GIT_COMMITTER_NAME: 'test',
+  GIT_CONFIG_COUNT: '0',
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_CONFIG_NOSYSTEM: '1',
+};
 const DEPLOY_WORKFLOW = Bun.YAML.parse(await fs.readFile('.github/workflows/deploy.yml', 'utf8'));
+const SET_ENV_STEP = DEPLOY_WORKFLOW.jobs.deploy.steps.find((entry) => entry.name === 'Set environment variables');
 const HEALTH_CHECK_STEP = DEPLOY_WORKFLOW.jobs.deploy.steps.find(
   (entry) => entry.name === 'Check health of deployed server'
 );
@@ -20,6 +32,7 @@ await verifyRollingDeployGatewayAndHtmlNeverFalsePass();
 await verifyVersionlessResponsesFail();
 await verifyMissingAndInvalidServerUrlHandling();
 await verifyExplicitPathUrlNormalizationAndShaMatching();
+await verifyCheckedOutBranchShaOverridesEventGithubSha();
 await verifyTimeoutAbortsRemainingCandidates();
 await verifyDeadlineBoundsInFlightAndSubsequentCandidates();
 
@@ -270,6 +283,62 @@ async function verifyExplicitPathUrlNormalizationAndShaMatching() {
   );
 }
 
+async function verifyCheckedOutBranchShaOverridesEventGithubSha() {
+  await fs.mkdir('.tmp', { recursive: true });
+  const tempDir = await fs.mkdtemp(path.resolve('.tmp/deploy-health-sha-'));
+  try {
+    const git = (...args) => {
+      const res = spawnSync('git', args, { cwd: tempDir, encoding: 'utf8', env: ISOLATED_GIT_ENV });
+      assert.equal(res.status, 0, res.stderr);
+      return res.stdout.trim();
+    };
+    git('init', '--quiet');
+    git('commit', '--quiet', '--allow-empty', '--message', 'release');
+    git('tag', 'v2.0.0');
+    const deployedSha = git('rev-parse', 'HEAD');
+    git('commit', '--quiet', '--allow-empty', '--message', 'event');
+    const eventSha = git('rev-parse', 'HEAD');
+    git('checkout', '--quiet', 'v2.0.0');
+
+    const githubEnvFile = path.join(tempDir, 'github_env');
+    await fs.writeFile(githubEnvFile, '');
+    const setEnvRes = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', SET_ENV_STEP.run], {
+      cwd: tempDir,
+      encoding: 'utf8',
+      env: { ...ISOLATED_GIT_ENV, GITHUB_ENV: githubEnvFile },
+    });
+    assert.equal(setEnvRes.status, 0, setEnvRes.stderr);
+    const exportedEnv = Object.fromEntries(
+      (await fs.readFile(githubEnvFile, 'utf8'))
+        .trim()
+        .split('\n')
+        .map((line) => line.split('='))
+    );
+    assert.equal(exportedEnv.WB_COMMIT_SHA, deployedSha);
+
+    await withServer(
+      (req, res) => sendJson(res, 200, { version: (req.url === '/event' ? eventSha : deployedSha).slice(0, 7) }),
+      async (origin) => {
+        const sharedEnv = {
+          SERVER_URL: origin,
+          WB_VERSION: exportedEnv.WB_VERSION,
+          WB_COMMIT_SHA: exportedEnv.WB_COMMIT_SHA,
+          GITHUB_SHA: eventSha,
+        };
+        const stale = await runHealthCheck({ ...sharedEnv, HEALTH_CHECK_PATH: '/event' }, [
+          '--retry-delay-ms=600',
+          '--poll-timeout-ms=500',
+        ]);
+        assert.equal(stale.code, 1, stale.output);
+        const current = await runHealthCheck({ ...sharedEnv, HEALTH_CHECK_PATH: '/deployed' });
+        assert.equal(current.code, 0, current.output);
+      }
+    );
+  } finally {
+    await fs.rm(tempDir, { force: true, recursive: true });
+  }
+}
+
 async function verifyTimeoutAbortsRemainingCandidates() {
   const paths = [];
   let serverHits = 0;
@@ -366,6 +435,7 @@ function spawnCommand(command, args, envOverrides) {
         GITHUB_SHA: '',
         HEALTH_CHECK_PATH: '',
         SERVER_URL: '',
+        WB_COMMIT_SHA: '',
         WB_VERSION: '',
         ...envOverrides,
       },

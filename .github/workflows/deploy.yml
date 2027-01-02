@@ -39,7 +39,7 @@ on:
       health_check_version:
         description: >-
           Deprecated and ignored; post-deploy health checks always verify the JSON `version` field against WB_VERSION
-          (or GITHUB_SHA).
+          (or the deployed commit SHA).
         required: false
         type: boolean
       ignore_renovate:
@@ -63,8 +63,8 @@ on:
       server_url:
         description: >-
           Deployed HTTP(S) base URL. When set, the workflow verifies that /api/ping or / (or health_check_path while
-          set) returns 2xx JSON whose `version` matches WB_VERSION (or GITHUB_SHA), and includes the URL in Discord
-          notifications. Omit for deployments without an unauthenticated HTTP version endpoint.
+          set) returns 2xx JSON whose `version` matches WB_VERSION (or the deployed commit SHA), and includes the URL
+          in Discord notifications. Omit for deployments without an unauthenticated HTTP version endpoint.
         required: false
         type: string
       target_organization:
@@ -283,12 +283,15 @@ jobs:
         run: |
           echo "PATH=$HOME/.fly/bin:$PATH" >> $GITHUB_ENV
           WB_VERSION=$(git describe --always --tags)
+          WB_COMMIT_SHA=$(git rev-parse HEAD)
           echo "WB_VERSION=$WB_VERSION" >> $GITHUB_ENV
+          echo "WB_COMMIT_SHA=$WB_COMMIT_SHA" >> $GITHUB_ENV
           echo "VERSION=$WB_VERSION" >> $GITHUB_ENV
       - name: Verify environment variables
         run: |
           echo ${PATH}
           echo ${WB_VERSION}
+          echo ${WB_COMMIT_SHA}
           echo ${VERSION}
 
       - if: ${{ steps.env-info.outputs.yarn-dir }}
@@ -575,7 +578,7 @@ jobs:
               kind: 'ok',
               config: {
                 candidateUrls: candidatePaths.map((candidatePath) => `${baseUrl}/${candidatePath.replace(/^\/+/u, '')}`),
-                githubSha: (env.GITHUB_SHA ?? '').trim(),
+                deployedSha: ((env.WB_COMMIT_SHA ?? '').trim() || (env.GITHUB_SHA ?? '').trim()),
                 wbVersion: (env.WB_VERSION ?? '').trim(),
               },
             };
@@ -670,10 +673,10 @@ jobs:
             if (version === undefined) {
               return { kind: 'failed', abortAttempt: false, diagnostic: `${url} -> HTTP ${res.status} without JSON version` };
             }
-            if (matchesDeployedVersion(version, config.wbVersion, config.githubSha)) {
+            if (matchesDeployedVersion(version, config.wbVersion, config.deployedSha)) {
               return { kind: 'passed', version: version.trim(), diagnostic: '' };
             }
-            const expected = config.wbVersion || config.githubSha || 'unknown';
+            const expected = config.wbVersion || config.deployedSha || 'unknown';
             return {
               kind: 'version_mismatch',
               diagnostic: `Expected version ${expected}, but got ${JSON.stringify(version)} from ${url}`,
@@ -690,12 +693,12 @@ jobs:
             return undefined;
           }
 
-          function matchesDeployedVersion(rawVersion, wbVersion, githubSha) {
+          function matchesDeployedVersion(rawVersion, wbVersion, deployedSha) {
             const version = rawVersion.trim();
             if (!version) return false;
             if (wbVersion && version === wbVersion) return true;
             const hash = COMMIT_HASH_PATTERN.exec(version)?.groups?.hash?.toLowerCase();
-            return Boolean(hash && githubSha && githubSha.toLowerCase().startsWith(hash));
+            return Boolean(hash && deployedSha && deployedSha.toLowerCase().startsWith(hash));
           }
           EOF
 
