@@ -90,11 +90,12 @@ export function yarnLibFiles({ berry = false, bom = false, oxlint, qs }) {
   };
 }
 
-export function monorepoFiles({ coreHasSemver = false, oxlint, patchTag, semver }) {
+export function monorepoFiles({ coreHasSemver = false, minimist = '1.2.7', oxlint, patchTag, semver }) {
   const devDependencies = { '@anolilab/multi-semantic-release': '4.6.9', oxlint, semver };
   const patchedDependencies = { 'semver@7.8.0': 'patches/semver@7.8.0.patch' };
   const coreDeps = coreHasSemver ? { dependencies: { semver: `^${semver}` } } : {};
   return {
+    '.releaserc.json': releasercJson('@willbooster/wb'),
     'bun.lock': makeBunLock({
       patchedDependencies,
       workspaces: {
@@ -102,10 +103,12 @@ export function monorepoFiles({ coreHasSemver = false, oxlint, patchTag, semver 
         'packages/cfg': { name: '@scope/cfg' },
         'packages/cli': { name: '@scope/cli', dependencies: { '@scope/core': 'workspace:*', semver: '^7.8.0' } },
         'packages/core': { name: '@scope/core', ...coreDeps },
+        'packages/util': { name: '@scope/util', dependencies: { minimist: '^1.2.0' } },
       },
       packages: {
         '@anolilab/multi-semantic-release': ['@anolilab/multi-semantic-release@4.6.9', '', {}, 'sha512-msr1'],
         '@scope/core': ['@scope/core@workspace:packages/core'],
+        minimist: [`minimist@${minimist}`, '', {}, `sha512-mm-${minimist}`],
         oxlint: [`oxlint@${oxlint}`, '', {}, `sha512-ox-${oxlint}`],
         semver: [`semver@${semver}`, '', {}, `sha512-sv-${semver}`],
       },
@@ -118,7 +121,14 @@ export function monorepoFiles({ coreHasSemver = false, oxlint, patchTag, semver 
       workspaces: ['packages/*'],
       devDependencies,
     }),
+    'packages/cfg/package.json': JSON.stringify({ name: '@scope/cfg', scripts: {} }),
+    'packages/cli/package.json': JSON.stringify({
+      name: '@scope/cli',
+      scripts: { build: 'build-ts app' },
+      dependencies: { '@scope/core': 'workspace:*', semver: '^7.8.0' },
+    }),
     'packages/core/package.json': JSON.stringify({ name: '@scope/core', private: true, ...coreDeps }),
+    'packages/util/package.json': JSON.stringify({ name: '@scope/util', dependencies: { minimist: '^1.2.0' } }),
     'patches/semver@7.8.0.patch': `--- a/index.js\n+++ b/index.js\n@@ -1 +1 @@\n-v0\n+${patchTag}\n`,
   };
 }

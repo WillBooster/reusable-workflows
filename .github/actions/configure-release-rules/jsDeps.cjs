@@ -49,7 +49,7 @@ function rootsForManifest(state, dir, pkg, extraDevs, ref) {
     dir === '.' ? (ref === 'HEAD' ? state.manifest : (readAt(state, ref, MANIFEST_FILE) ?? {})) : undefined;
   const availableDevs = { ...rootPkg?.devDependencies, ...pkg?.devDependencies };
   const activeDevs = extraDevs.filter((name) => name in availableDevs);
-  return [...new Set([...Object.keys(publishedDeps(pkg)), ...activeDevs])].toSorted();
+  return [...new Set([...Object.keys(publishedDeps(pkg)), ...activeDevs])].sort();
 }
 
 function detectBunChanges(state, dir, { baseRef, baseRoots, headRoots, tag }) {
@@ -115,7 +115,7 @@ function hashBunWorkspaceEntry(ctx, wsDir) {
   const targetWs = ctx.lock.workspaces?.[wsDir] ?? {};
   const wsParent = wsDir ? [targetWs.name || path.posix.basename(wsDir)] : [];
   const extraDevs = selectBundledDevRoots(ctx.state, wsDir || '.').filter((d) => d in (targetWs.devDependencies ?? {}));
-  const depNames = [...new Set([...Object.keys(publishedDeps(targetWs)), ...extraDevs])].toSorted();
+  const depNames = [...new Set([...Object.keys(publishedDeps(targetWs)), ...extraDevs])].sort();
   const edges = {};
   for (const dep of depNames) {
     const child = visitBunKey(ctx, resolveBunKey(ctx.lock, wsParent, dep));
@@ -131,7 +131,7 @@ function hashBunRegistryEntry(ctx, keyPath, entry) {
   const integrity = entry.slice(1).find((item) => typeof item === 'string' && item.includes('-')) ?? '';
   const lists = entry.slice(1).find((item) => typeof item === 'object' && item !== null) ?? {};
   const edges = {};
-  for (const dep of Object.keys(publishedDeps(lists)).toSorted()) {
+  for (const dep of Object.keys(publishedDeps(lists)).sort()) {
     const child = visitBunKey(ctx, resolveBunKey(ctx.lock, keyPath, dep));
     if (child) edges[dep] = child;
   }
@@ -296,7 +296,7 @@ function selectBundledDevRoots(state, dir) {
   if (APP_BUILD_RE.test(buildText) || JS_BUNDLER_RE.test(buildText)) {
     for (const dep of selectJsBundledDevs(state, dir, buildText, devs)) selected.add(dep);
   }
-  const result = [...selected].toSorted();
+  const result = [...selected].sort();
   state.bundledDevCache.set(dir, result);
   return result;
 }

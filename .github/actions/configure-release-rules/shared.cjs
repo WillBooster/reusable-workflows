@@ -120,7 +120,10 @@ function parseToml(text) {
   return parseViaBunOrFallback(
     'TOML',
     'python3',
-    ['-c', 'import json,sys,tomllib;sys.stdout.write(json.dumps(tomllib.load(sys.stdin.buffer)))'],
+    [
+      '-c',
+      'import json,sys\ntry:\n import tomllib as t;d=t.load(sys.stdin.buffer)\nexcept ImportError:\n try:\n  import tomli as t;d=t.load(sys.stdin.buffer)\n except ImportError:\n  import toml as t;d=t.loads(sys.stdin.read())\nsys.stdout.write(json.dumps(d,default=str))',
+    ],
     text
   );
 }
@@ -214,7 +217,7 @@ function sha256(value) {
 function stableStringify(value) {
   return JSON.stringify(value, (_, item) =>
     item && typeof item === 'object' && !Array.isArray(item)
-      ? Object.fromEntries(Object.entries(item).toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+      ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
       : item
   );
 }

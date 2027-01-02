@@ -333,18 +333,10 @@ await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
 //    and tracks added/removed dependencies across local `workspace:*` edges in Bun and Yarn Berry.
 await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
   await commitFiles('feat: initial monorepo', {
-    '.releaserc.json': releasercJson('@willbooster/wb'),
-    'packages/cfg/package.json': JSON.stringify({ name: '@scope/cfg', scripts: {} }),
-    'packages/cli/package.json': JSON.stringify({
-      name: '@scope/cli',
-      scripts: { build: 'build-ts app' },
-      dependencies: { '@scope/core': 'workspace:*', semver: '^7.8.0' },
-    }),
     'shared.json': '{"v":1}\n',
     ...monorepoFiles({ coreHasSemver: false, oxlint: '1.0.0', patchTag: 'v1', semver: '7.8.0' }),
   });
-  tag('@scope/cfg@1.0.0');
-  tag('@scope/cli@1.0.0');
+  for (const pkgName of ['cfg', 'cli', 'util']) tag(`@scope/${pkgName}@1.0.0`);
 
   await commitFiles(
     'chore(deps): update dependency oxlint to v1.1.0',
@@ -362,24 +354,37 @@ await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
   assert.deepEqual((await readJson(cwd, 'package.json'))['multi-release'], {
     rootFiles: { files: ['shared.json'], packages: ['@scope/cfg'], release: 'major' },
   });
-  const rcAfterPatch = await readJson(cwd, '.releaserc.json');
-  const [pluginPath, pluginCfg] = rcAfterPatch.plugins[0];
-  const plugin = require(pluginPath);
-  assert.equal(plugin.analyzeCommits(pluginCfg, { cwd: path.join(cwd, 'packages/cfg') }), null);
-  assert.equal(plugin.analyzeCommits(pluginCfg, { cwd: path.join(cwd, 'packages/cli') }), 'patch');
-  assert.match(
-    plugin.generateNotes(pluginCfg, { cwd: path.join(cwd, 'packages/cli') }),
-    /patches\/semver@7\.8\.0\.patch/u
+  const patchAnalyze = await loadWorkspacePlugin(cwd);
+  assert.deepEqual(
+    ['cfg', 'util', 'cli'].map((n) => patchAnalyze(`packages/${n}`).release),
+    [null, null, 'patch']
   );
+  assert.match(patchAnalyze('packages/cli').notes, /patches\/semver@7\.8\.0\.patch/u);
   tag('@scope/cli@1.0.1');
 
-  await commitFiles('chore(deps): promote hoisted semver into workspace dependency', {
-    '.releaserc.json': releasercJson('@willbooster/wb'),
-    ...monorepoFiles({ coreHasSemver: true, oxlint: '1.1.0', patchTag: 'v2', semver: '7.8.0' }),
-  });
+  await commitFiles(
+    'chore(deps): promote hoisted semver into workspace dependency',
+    monorepoFiles({ coreHasSemver: true, oxlint: '1.1.0', patchTag: 'v2', semver: '7.8.0' })
+  );
   runRulesStep();
-  const [wsPluginPath, wsPluginCfg] = (await readJson(cwd, '.releaserc.json')).plugins[0];
-  assert.equal(require(wsPluginPath).analyzeCommits(wsPluginCfg, { cwd: path.join(cwd, 'packages/cli') }), 'patch');
+  const wsAnalyze = await loadWorkspacePlugin(cwd);
+  assert.deepEqual(
+    ['cli', 'util'].map((n) => wsAnalyze(`packages/${n}`).release),
+    ['patch', null]
+  );
+  tag('@scope/cli@1.0.2');
+
+  await commitFiles(
+    'chore(deps): lock file maintenance',
+    monorepoFiles({ coreHasSemver: true, minimist: '1.2.8', oxlint: '1.1.0', patchTag: 'v2', semver: '7.8.0' })
+  );
+  runRulesStep();
+  const lockAnalyze = await loadWorkspacePlugin(cwd);
+  assert.deepEqual(
+    ['cli', 'util'].map((n) => lockAnalyze(`packages/${n}`).release),
+    [null, 'patch']
+  );
+  assert.match(lockAnalyze('packages/util').notes, /bun\.lock/u);
 });
 
 await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
@@ -403,11 +408,19 @@ await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
   tag('@scope/cli@1.0.0');
   await commitFiles('chore(deps): drop optional workspace dependency', yarnWs(false));
   runRulesStep({ runner: 'node' });
-  const [pluginPath, pluginCfg] = (await readJson(cwd, '.releaserc.json')).plugins[0];
-  assert.equal(require(pluginPath).analyzeCommits(pluginCfg, { cwd: path.join(cwd, 'packages/cli') }), 'patch');
+  assert.equal((await loadWorkspacePlugin(cwd))('packages/cli').release, 'patch');
 });
 
 console.log('Checked default-branch and forced dependency patch release rules.');
+
+async function loadWorkspacePlugin(cwd) {
+  const [pluginPath, pluginCfg] = (await readJson(cwd, '.releaserc.json')).plugins[0];
+  const plugin = require(pluginPath);
+  return (relDir) => {
+    const pkgCwd = { cwd: path.join(cwd, relDir) };
+    return { notes: plugin.generateNotes(pluginCfg, pkgCwd), release: plugin.analyzeCommits(pluginCfg, pkgCwd) };
+  };
+}
 
 async function withRepo(fn) {
   await fs.mkdir('.tmp', { recursive: true });

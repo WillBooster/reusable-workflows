@@ -1,6 +1,5 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const vm = require('node:vm');
 
 const { detectPackageCargoChanges, publishedCrateDiff } = require('./cargoDeps.cjs');
 const { detectJsLockfileChanges } = require('./jsDeps.cjs');
@@ -100,7 +99,7 @@ function createRepoState(manifest, effectiveRelease) {
   const trackedSet = new Set(tracked);
   const tags = runMust('git', ['tag', '--merged', 'HEAD']).split('\n').filter(Boolean);
   const bunLock = fs.existsSync(BUN_LOCK) ? parseJsonc(readText(BUN_LOCK)) : undefined;
-  const workspaceDirs = discoverWorkspaces(manifest, bunLock, trackedSet);
+  const workspaceDirs = discoverWorkspaces(manifest, bunLock, tracked, trackedSet);
   return {
     bunLock,
     bundledDevCache: new Map(),
@@ -115,15 +114,30 @@ function createRepoState(manifest, effectiveRelease) {
   };
 }
 
-function discoverWorkspaces(manifest, bunLock, trackedSet) {
+function discoverWorkspaces(manifest, bunLock, tracked, trackedSet) {
   if (bunLock) {
     return Object.keys(bunLock.workspaces ?? {}).filter((dir) => dir && trackedSet.has(manifestPathOf(dir)));
   }
   const patterns = Array.isArray(manifest.workspaces) ? manifest.workspaces : (manifest.workspaces?.packages ?? []);
-  return patterns
-    .flatMap((pattern) => fs.globSync(`${pattern}/${MANIFEST_FILE}`))
-    .map((file) => path.posix.normalize(path.dirname(file)).replaceAll('\\', '/'))
-    .filter((dir) => trackedSet.has(manifestPathOf(dir)));
+  const regexes = patterns
+    .map((pat) => pat.replace(/^\.\//u, '').replace(/\/+$/u, ''))
+    .filter(Boolean)
+    .map(workspaceGlobToRegExp);
+  if (regexes.length === 0) return [];
+  return tracked
+    .filter((file) => file !== MANIFEST_FILE && file.endsWith(`/${MANIFEST_FILE}`))
+    .map((file) => path.posix.dirname(file))
+    .filter((dir) => regexes.some((re) => re.test(dir)));
+}
+
+function workspaceGlobToRegExp(pattern) {
+  const escaped = pattern
+    .replaceAll(/[.+^${}()|[\]\\]/gu, '\\$&')
+    .replaceAll('**', '\0')
+    .replaceAll('*', '[^/]+')
+    .replaceAll('?', '[^/]')
+    .replaceAll('\0', '.+');
+  return new RegExp(`^${escaped}$`, 'u');
 }
 
 function applyMultiDefaultBranch(state, manifest, releaseCfg) {
@@ -157,9 +171,7 @@ function evaluateWorkspaceDepRelease(state, settings, dir) {
 }
 
 function resolveTagTemplate(rawFormat, packageName) {
-  if (!rawFormat.includes('${')) return rawFormat;
-  const escaped = rawFormat.replaceAll('\\', '\\\\').replaceAll('`', '\\`');
-  return vm.runInNewContext(`\`${escaped}\``, { name: packageName, version: '${version}' });
+  return rawFormat.replaceAll('${name}', packageName);
 }
 
 function resolveWorkspaceChange(state, dir, lastTag) {
