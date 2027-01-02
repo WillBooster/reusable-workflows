@@ -64,6 +64,7 @@ const ordinaryRuns = {
   'a merged medium or low repair': push(`${low} (#1)`),
   'a re-run': { ...pullRequest(high), run_attempt: '2' },
   'a repair without the setting': { ...pullRequest(high), vars: {} },
+  'a repair with the setting off': { ...pullRequest(high), vars: { REPAIR_RUNNER: 'false' } },
   'a public repository': { ...pullRequest(high), visibility: false },
 };
 /** Jobs that only other machines can run. `pre` runs on any machine. */
