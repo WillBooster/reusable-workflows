@@ -188,7 +188,7 @@ await withRepo(async ({ commitFiles, cwd, git, runRulesStep, tag }) => {
 });
 
 // 3. Non-grammar single-release callers release on default-branch `chore(deps*)`/`build(deps*)`, accept UTF-8 BOM manifests,
-//    and preserve `.releaserc.yml`, `package.json#release`, and `.config/releaserc.json` `extends` resolved from cwd.
+//    preserve `.releaserc.yml` and `package.json#release`, and refuse code or `extends` configs (except forced local `plugins`).
 await withRepo(async ({ commitFiles, cwd, runBuildStep, runReleaseStep, runRulesStep, tag }) => {
   await commitFiles('feat: initial bom yarn lib', {
     '.releaserc.yml':
