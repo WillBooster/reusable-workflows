@@ -16,6 +16,7 @@ assert.equal(evaluateCheckoutRef({ isPrivate: true }), branch);
 assert.equal(evaluateCheckoutRef({ isPrivate: false }), '');
 assert.equal(evaluateCheckoutRef({ isPrivate: true, artifactName: 'native' }), '');
 assert.equal(evaluateCheckoutRef({ isPrivate: true, deleted: true }), '');
+assert.equal(evaluateCheckoutRef({ isPrivate: true, attempt: '2' }), '');
 
 const staleCheck = steps.find((step) => step.id === 'stale-check');
 await checkStale({ attempt: '1', movesAfterCheckout: false, status: 0, stale: false });
@@ -24,10 +25,10 @@ await checkStale({ attempt: '1', movesAfterCheckout: true, status: 0, stale: tru
 await checkStale({ attempt: '2', movesAfterCheckout: true, status: 1, stale: false });
 console.log('Checked which commit a release uses.');
 
-function evaluateCheckoutRef({ isPrivate, artifactName = '', deleted = false }) {
+function evaluateCheckoutRef({ isPrivate, artifactName = '', attempt = '1', deleted = false }) {
   const context = JSON.parse(
     JSON.stringify({
-      github: { ref: branch, event: { deleted, repository: { private: isPrivate } } },
+      github: { ref: branch, run_attempt: attempt, event: { deleted, repository: { private: isPrivate } } },
       inputs: { artifact_name: artifactName },
     }),
     data.reviver

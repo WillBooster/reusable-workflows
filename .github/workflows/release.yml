@@ -89,8 +89,9 @@ jobs:
       # A private repository's run can wait long for a self-hosted runner, so it releases the current branch head: with
       # the run's own commit, every merge during the wait would make it stale. The empty value checks out that commit.
       # Public repositories need it because npm provenance names it as the source, an artifact because it was built from
-      # it, and a deletion push because its branch no longer exists.
-      CHECKOUT_REF: ${{ toJSON(github.event.repository.private) == 'true' && !inputs.artifact_name && !github.event.deleted && github.ref || '' }}
+      # it, and a deletion push because its branch no longer exists. A re-run needs it because a tag that a failed
+      # attempt pushed without publishing covers only that commit, so a newer head would hide the unpublished package.
+      CHECKOUT_REF: ${{ github.run_attempt == '1' && toJSON(github.event.repository.private) == 'true' && !inputs.artifact_name && !github.event.deleted && github.ref || '' }}
       HAS_DISCORD_WEBHOOK_URL: ${{ !!secrets.DISCORD_WEBHOOK_URL }}
       HAS_FILE_CONTENT_1: ${{ !!secrets.FILE_CONTENT_1 }}
       # Any registry token (VERDACCIO_PUBLISH_TOKEN included) triggers the registry-config
