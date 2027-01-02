@@ -86,12 +86,6 @@ jobs:
       # step-scoped only to the steps that actually run fnox (the check-fnox-secrets action and
       # the consumer script steps), so dependency lifecycle scripts run by the installs and the
       # lifecycle replay below can never read the long-lived age identity (#458).
-      # A private repository's run can wait long for a self-hosted runner, so it releases the current branch head: with
-      # the run's own commit, every merge during the wait would make it stale. The empty value checks out that commit.
-      # Public repositories need it because npm provenance names it as the source, an artifact because it was built from
-      # it, and a deletion push because its branch no longer exists. A re-run needs it because a tag that a failed
-      # attempt pushed without publishing covers only that commit, so a newer head would hide the unpublished package.
-      CHECKOUT_REF: ${{ github.run_attempt == '1' && toJSON(github.event.repository.private) == 'true' && !inputs.artifact_name && !github.event.deleted && github.ref || '' }}
       HAS_DISCORD_WEBHOOK_URL: ${{ !!secrets.DISCORD_WEBHOOK_URL }}
       HAS_FILE_CONTENT_1: ${{ !!secrets.FILE_CONTENT_1 }}
       # Any registry token (VERDACCIO_PUBLISH_TOKEN included) triggers the registry-config
@@ -127,7 +121,6 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-          ref: ${{ env.CHECKOUT_REF }}
       # This runs before anything is generated in the working tree, which the rebuilding
       # checkout deletes.
       - name: Check that the checkout has the full history
@@ -159,9 +152,27 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-          # After a failed checkout, the run's own commit: the branch may have been deleted during the wait, which the
-          # stale check reports only when this checkout succeeds.
-          ref: ${{ steps.checkout.outcome == 'success' && env.CHECKOUT_REF || '' }}
+      # A private repository's run can wait long for a self-hosted runner. With its own commit, every merge during the
+      # wait would make it stale. Public repositories keep that commit because npm provenance names it as the source, an
+      # artifact because it was built from it, and a deletion push because its branch no longer exists. A re-run keeps
+      # it because a tag that a failed attempt pushed without publishing covers only that commit, so a newer head would
+      # hide the unpublished package.
+      - if: ${{ github.run_attempt == '1' && toJSON(github.event.repository.private) == 'true' && !inputs.artifact_name && !github.event.deleted && startsWith(github.ref, 'refs/heads/') }}
+        name: Move to the current branch head
+        # When the branch cannot be fetched, e.g. because it was deleted during the wait, the run's commit stays checked
+        # out and the stale check below decides. The empty helper turns off those of the runner.
+        run: |
+          REMOTE_REF="refs/remotes/origin/$GITHUB_REF_NAME"
+          fetch_head() {
+            git -c credential.helper= \
+              -c credential.helper='!f() { if [ "$1" = get ]; then printf "username=x-access-token\npassword=%s\n" "$GITHUB_TOKEN"; fi; }; f' \
+              fetch origin "+refs/heads/$GITHUB_REF_NAME:$REMOTE_REF"
+          }
+          if fetch_head || { sleep 5; fetch_head; }; then
+            git checkout -B "$GITHUB_REF_NAME" "$REMOTE_REF"
+          fi
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
       - name: Check version files
         id: check-ver
         run: |
@@ -365,7 +376,7 @@ jobs:
         # workflow with GITHUB_SHA reset to the default branch, which must never be
         # released. ls-remote's status is read un-piped with --exit-code (2 = ref absent;
         # anything else non-zero is a transport error, retried once then failed loudly —
-        # nothing has been released yet, so a re-run recovers cleanly).
+        # nothing has been released yet, so a re-run of the branch's latest run recovers cleanly).
         run: |
           RELEASE_SHA=$(git rev-parse HEAD)
           echo "RELEASE_SHA=$RELEASE_SHA" >> "$GITHUB_ENV"
@@ -377,7 +388,7 @@ jobs:
               LS_OUT=$(ls_head) && rc=0 || rc=$?
             fi
             if [[ $rc -ne 0 && $rc -ne 2 ]]; then
-              echo "::error::Could not read refs/heads/$GITHUB_REF_NAME on origin (git ls-remote exited $rc); nothing has been released — re-run the job."
+              echo "::error::Could not read refs/heads/$GITHUB_REF_NAME on origin (git ls-remote exited $rc); nothing has been released — re-run the latest Release run for $GITHUB_REF_NAME."
               exit 1
             fi
             REMOTE_HEAD=$(printf '%s' "$LS_OUT" | cut -f1)
@@ -532,12 +543,12 @@ jobs:
         run: |
           git fetch --prune --prune-tags --tags --force || { sleep 5; git fetch --prune --prune-tags --tags --force; } || true
           git tag --list | sort > "$RUNNER_TEMP/tags-after-rerun.txt"
-          # Only a new tag at RELEASE_SHA or a descendant is this attempt's release.
-          git tag --contains "$RELEASE_SHA" | sort > "$RUNNER_TEMP/tags-covering-sha.txt"
+          # Only a new tag at GITHUB_SHA or a descendant is this attempt's release.
+          git tag --contains "$GITHUB_SHA" | sort > "$RUNNER_TEMP/tags-covering-sha.txt"
           NEW_COVERING_TAGS=$(comm -13 "$RUNNER_TEMP/tags-before-release.txt" "$RUNNER_TEMP/tags-after-rerun.txt" | comm -12 - "$RUNNER_TEMP/tags-covering-sha.txt")
           COVERING_TAGS=$(tr '\n' ' ' < "$RUNNER_TEMP/tags-covering-sha.txt")
           if [[ -z "$NEW_COVERING_TAGS" && -n "$COVERING_TAGS" ]]; then
-            echo "::error::This re-run released nothing because ${COVERING_TAGS% } already covers $RELEASE_SHA. If an earlier attempt pushed it and then failed: when it published and only a later step failed, keep the tag (if that step was the deploy dispatch, run \`gh workflow run <deploy workflow> --ref <tag>\`; a failed announcement needs nothing re-run); when it published only partly, complete the remaining publish steps manually; when no publish step ran, delete the tag and its refs/notes/semantic-release-<tag> ref and re-run."
+            echo "::error::This re-run released nothing because ${COVERING_TAGS% } already covers $GITHUB_SHA. If an earlier attempt pushed it and then failed: when it published and only a later step failed, keep the tag (if that step was the deploy dispatch, run \`gh workflow run <deploy workflow> --ref <tag>\`; a failed announcement needs nothing re-run); when it published only partly, complete the remaining publish steps manually; when no publish step ran, delete the tag and its refs/notes/semantic-release-<tag> ref and re-run."
             exit 1
           fi
         env:

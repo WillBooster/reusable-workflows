@@ -6,41 +6,43 @@ import path from 'node:path';
 import { data, Evaluator, Lexer, Parser } from '@actions/expressions';
 
 const workflow = Bun.YAML.parse(await fs.readFile('.github/workflows/release.yml', 'utf8'));
-const { env: jobEnv, steps } = workflow.jobs.release;
-const checkouts = steps.filter((step) => step.uses?.startsWith('actions/checkout@'));
-assert.equal(checkouts.length, 2);
-const [checkoutRef, rebuildRef] = checkouts.map((step) => step.with.ref);
-assert.equal(checkoutRef, '${{ env.CHECKOUT_REF }}');
-assert.equal(rebuildRef, "${{ steps.checkout.outcome == 'success' && env.CHECKOUT_REF || '' }}");
-
-const branch = 'refs/heads/main';
-assert.equal(evaluateCheckoutRef({ isPrivate: true }), branch);
-assert.equal(evaluateCheckoutRef({ isPrivate: false }), '');
-assert.equal(evaluateCheckoutRef({ isPrivate: true, artifactName: 'native' }), '');
-assert.equal(evaluateCheckoutRef({ isPrivate: true, deleted: true }), '');
-assert.equal(evaluateCheckoutRef({ isPrivate: true, attempt: '2' }), '');
-
+const { steps } = workflow.jobs.release;
+const moveStep = steps.find((step) => step.name === 'Move to the current branch head');
 const staleCheck = steps.find((step) => step.id === 'stale-check');
-await checkStale({ attempt: '1', movesAfterCheckout: false, status: 0, stale: false });
-await checkStale({ attempt: '2', movesAfterCheckout: false, status: 0, stale: false });
-await checkStale({ attempt: '1', movesAfterCheckout: true, status: 0, stale: true });
-await checkStale({ attempt: '2', movesAfterCheckout: true, status: 1, stale: false });
+const branch = 'refs/heads/main';
+
+assert.equal(movesToHead({}), true);
+assert.equal(movesToHead({ isPrivate: false }), false);
+assert.equal(movesToHead({ artifactName: 'native' }), false);
+assert.equal(movesToHead({ attempt: '2' }), false);
+assert.equal(movesToHead({ deleted: true }), false);
+assert.equal(movesToHead({ ref: 'refs/tags/v1.0.0' }), false);
+
+await checkRelease({ whileWaiting: 'merge', expected: { head: 'current', status: 0, output: '' } });
+await checkRelease({
+  whileWaiting: 'merge',
+  duringBuild: 'merge',
+  expected: { head: 'current', status: 0, output: 'stale=true\n' },
+});
+await checkRelease({ whileWaiting: 'delete', expected: { head: 'event', status: 0, output: 'stale=true\n' } });
+await checkRelease({ attempt: '2', expected: { head: 'event', status: 0, output: '' } });
+await checkRelease({ attempt: '2', whileWaiting: 'merge', expected: { head: 'event', status: 1, output: '' } });
 console.log('Checked which commit a release uses.');
 
-function evaluateCheckoutRef({ isPrivate, artifactName = '', attempt = '1', deleted = false }) {
+function movesToHead({ isPrivate = true, artifactName = '', attempt = '1', deleted = false, ref = branch }) {
   const context = JSON.parse(
     JSON.stringify({
-      github: { ref: branch, run_attempt: attempt, event: { deleted, repository: { private: isPrivate } } },
+      github: { ref, run_attempt: attempt, event: { deleted, repository: { private: isPrivate } } },
       inputs: { artifact_name: artifactName },
     }),
     data.reviver
   );
-  const { tokens } = new Lexer(jobEnv.CHECKOUT_REF.slice(3, -2)).lex();
+  const { tokens } = new Lexer(moveStep.if.slice(3, -2)).lex();
   const expression = new Parser(tokens, ['github', 'inputs'], []).parse();
   return JSON.parse(JSON.stringify(new Evaluator(expression, context).evaluate(), data.replacer));
 }
 
-async function checkStale({ attempt, movesAfterCheckout, status, stale }) {
+async function checkRelease({ attempt = '1', whileWaiting, duringBuild, expected }) {
   await fs.mkdir('.tmp', { recursive: true });
   const cwd = await fs.mkdtemp(path.resolve('.tmp/release-head-'));
   try {
@@ -60,35 +62,43 @@ async function checkStale({ attempt, movesAfterCheckout, status, stale }) {
       assert.equal(result.status, 0, result.stderr);
       return result.stdout.trim();
     };
-    const commit = () => git(origin, 'commit', '--quiet', '--allow-empty', '--message', 'change');
+    const change = {
+      merge: () => git(origin, 'commit', '--quiet', '--allow-empty', '--message', 'change'),
+      delete: () => git(origin, 'branch', '--delete', '--force', 'main'),
+    };
     await fs.mkdir(origin);
     git(origin, 'init', '--quiet', '--initial-branch', 'main');
-    commit();
+    change.merge();
     const eventSha = git(origin, 'rev-parse', 'HEAD');
-    commit();
     git(cwd, 'clone', '--quiet', origin, clone);
-    const releaseSha = git(clone, 'rev-parse', 'HEAD');
-    if (movesAfterCheckout) commit();
+    if (whileWaiting === 'delete') git(origin, 'switch', '--quiet', '--create', 'other');
+    if (whileWaiting) change[whileWaiting]();
+    const headSha = { current: git(origin, 'rev-parse', 'HEAD'), event: eventSha }[expected.head];
 
     const environmentFile = path.join(cwd, 'environment');
     const outputFile = path.join(cwd, 'output');
     await fs.writeFile(outputFile, '');
-    const result = spawnSync('bash', ['--noprofile', '--norc', '-e', '-c', staleCheck.run], {
-      cwd: clone,
-      encoding: 'utf8',
-      env: {
-        ...process.env,
-        GITHUB_ENV: environmentFile,
-        GITHUB_OUTPUT: outputFile,
-        GITHUB_REF: branch,
-        GITHUB_REF_NAME: 'main',
-        GITHUB_RUN_ATTEMPT: attempt,
-        GITHUB_SHA: eventSha,
-      },
-    });
-    assert.equal(result.status, status, result.stdout + result.stderr);
-    assert.equal(await fs.readFile(outputFile, 'utf8'), stale ? 'stale=true\n' : '');
-    assert.equal(await fs.readFile(environmentFile, 'utf8'), `RELEASE_SHA=${releaseSha}\n`);
+    const runStep = (step) =>
+      spawnSync('bash', ['--noprofile', '--norc', '-e', '-c', step.run.replace('sleep 5', 'true')], {
+        cwd: clone,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          GITHUB_ENV: environmentFile,
+          GITHUB_OUTPUT: outputFile,
+          GITHUB_REF: branch,
+          GITHUB_REF_NAME: 'main',
+          GITHUB_RUN_ATTEMPT: attempt,
+          GITHUB_SHA: eventSha,
+        },
+      });
+    if (movesToHead({ attempt })) assert.equal(runStep(moveStep).status, 0);
+    if (duringBuild) change[duringBuild]();
+    const result = runStep(staleCheck);
+    assert.equal(result.status, expected.status, result.stdout + result.stderr);
+    assert.equal(await fs.readFile(outputFile, 'utf8'), expected.output);
+    assert.equal(await fs.readFile(environmentFile, 'utf8'), `RELEASE_SHA=${headSha}\n`);
+    assert.equal(git(clone, 'branch', '--show-current'), 'main');
   } finally {
     await fs.rm(cwd, { force: true, recursive: true });
   }
