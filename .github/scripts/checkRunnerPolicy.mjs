@@ -24,10 +24,13 @@ const repairRuns = {
   'a repair': pullRequest(high),
   'a repair that somebody else pushed to': { ...pullRequest(high), actor: 'somebody' },
   'a merged repair': push(`${high} (#1)`),
+  "an agent's repair": pullRequest('chore(deps): pin zod to 4.6.6'),
 };
 const ordinaryRuns = {
   "another author's pull request": pullRequest(high, 'somebody'),
   "another person's push": push(high, 'somebody'),
+  "the App's pull request without a repair": pullRequest('fix: upload scripts'),
+  "the App's merge without a repair": push('fix: upload scripts (#1)'),
   'a medium or low repair': pullRequest(low),
   'a merged medium or low repair': push(`${low} (#1)`),
   'a re-run': { ...pullRequest(high), run_attempt: '2' },
@@ -36,7 +39,7 @@ const ordinaryRuns = {
 };
 /** Jobs that only other machines can run. `pre` runs on any machine. */
 const unsuitableInputs = [
-  '["self-hosted","macOS","ARM64"]',
+  '["self-hosted","macOS"]',
   '["self-hosted","Linux","ARM64"]',
   '["self-hosted","wb-ubuntu-1"]',
 ];
