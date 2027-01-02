@@ -1,18 +1,30 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 
 import { data, Evaluator, Lexer, Parser } from '@actions/expressions';
 
+import {
+  grammarFiles,
+  makeBunLock,
+  monorepoFiles,
+  releasercJson,
+  runtimeLibFiles,
+  yarnLibFiles,
+} from './releaseDepsFixtures.mjs';
+
+const require = createRequire(import.meta.url);
+const actionDir = path.resolve('.github/actions/configure-release-rules');
 const workflow = Bun.YAML.parse(await fs.readFile('.github/workflows/release.yml', 'utf8'));
+const action = Bun.YAML.parse(await fs.readFile(path.join(actionDir, 'action.yml'), 'utf8'));
+const buildStep = workflow.jobs.release.steps.find((step) => step.name === 'Build');
 const rulesStep = workflow.jobs.release.steps.find((step) => step.id === 'release-rules');
 const releaseStep = workflow.jobs.release.steps.find((step) => step.id === 'release');
-assert.ok(rulesStep && releaseStep, 'Expected release-rules and release steps in release.yml');
-assert.ok(
-  rulesStep.run.length <= 20_000,
-  `release-rules script length (${rulesStep.run.length}) must stay below GitHub Actions' 21,000-character limit`
-);
+const actionStep = action.runs.steps[0];
+assert.ok(buildStep && rulesStep && releaseStep && actionStep, 'Expected Build, release-rules, Release, and action');
+assert.equal(rulesStep.uses, 'WillBooster/reusable-workflows/.github/actions/configure-release-rules@main');
 
 const isolatedEnv = {
   ...process.env,
@@ -23,18 +35,6 @@ const isolatedEnv = {
   GIT_CONFIG_COUNT: '0',
   GIT_CONFIG_GLOBAL: '/dev/null',
   GIT_CONFIG_NOSYSTEM: '1',
-};
-
-const analyzerOptions = {
-  parserOpts: {
-    headerPattern: '^(\\w*)(?:\\(((?:(?!\\)!?: ).)*)\\))?!?: (.*)$',
-    breakingHeaderPattern: '^(\\w*)(?:\\(((?:(?!\\)!?: ).)*)\\))?!: (.*)$',
-    noteKeywords: ['BREAKING CHANGE', 'BREAKING-CHANGE'],
-  },
-  releaseRules: [
-    { breaking: true, release: 'major' },
-    { type: 'revert', release: 'patch' },
-  ],
 };
 
 assert.equal(evaluatesStepIf({ ref: 'refs/heads/release' }), true);
@@ -60,22 +60,37 @@ assert.equal(evaluatesStepIf({ eventName: 'push', ref: 'refs/heads/main', defaul
 assert.equal(evaluatesStepIf({ eventName: 'push', ref: 'refs/heads/feature', defaultBranch: 'main' }), false);
 assert.equal(evaluatesStepIf({ stale: 'true', ref: 'refs/heads/release' }), false);
 
-// 1. Force-all mode on `release`-branch push or human `workflow_dispatch` forces every unreleased commit via rulesStep.env.FORCE_ALL.
+// 1. Force-all mode on `release` push or human `workflow_dispatch` preserves both `multi-release.rootFiles` and `release.plugins`.
 for (const ctx of [
   { eventName: 'push', ref: 'refs/heads/release' },
   { actor: 'maintainer', eventName: 'workflow_dispatch', ref: 'refs/heads/main' },
 ]) {
   await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
     await commitFiles('feat: initial', {
-      '.releaserc.json': releasercJson('@willbooster/wb'),
-      'package.json': JSON.stringify({ name: 'grammar-pkg', devDependencies: { oxlint: '1.0.0' } }),
+      'bun.lock': makeBunLock({
+        workspaces: { '': { name: 'mono', devDependencies: { '@anolilab/multi-semantic-release': '4.6.9' } } },
+        packages: {
+          '@anolilab/multi-semantic-release': ['@anolilab/multi-semantic-release@4.6.9', '', {}, 'sha512-m'],
+        },
+      }),
+      'package.json': JSON.stringify({
+        name: 'mono',
+        private: true,
+        devDependencies: { '@anolilab/multi-semantic-release': '4.6.9' },
+        'multi-release': { rootFiles: { files: ['shared.json'], packages: ['@scope/lib'] } },
+        release: JSON.parse(releasercJson('@willbooster/wb')),
+      }),
     });
     tag('v1.0.0');
     await commitFiles('chore: docs tweak', { 'README.md': 'hello\n' });
     runRulesStep(ctx);
-    const updated = await readJson(cwd, '.releaserc.json');
-    assert.equal(updated.plugins.length, 3);
-    assert.deepEqual(updated.plugins[0][1].releaseRules, [
+    const updated = await readJson(cwd, 'package.json');
+    assert.deepEqual(updated['multi-release'].rootFiles, {
+      files: ['shared.json', 'bun.lock'],
+      packages: ['@scope/lib'],
+    });
+    assert.equal(updated.release.plugins.length, 3);
+    assert.deepEqual(updated.release.plugins[0][1].releaseRules, [
       { breaking: true, release: 'major' },
       { type: 'feat', release: 'minor' },
       { release: 'patch' },
@@ -83,8 +98,7 @@ for (const ctx of [
   });
 }
 
-// 2. Grammar repository skips dev-only updates (even across Node/Yarn runner or automated continuation dispatch),
-//    while releasing crate [dependencies] updates (including external crate path + workspace inheritance) and copied grammar devDependencies.
+// 2. Grammar repository skips dev-only updates while releasing copied grammar devDependencies and inherited workspace crates.
 await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
   await commitFiles('feat: initial grammar', {
     '.releaserc.json': releasercJson(['@willbooster/wb/release-plugin', { crate: 'example-grammar', pkgRoot: '.' }]),
@@ -99,7 +113,6 @@ await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
     }),
   });
   tag('v1.0.0');
-
   await commitFiles(
     'chore(deps): update dev tools and overrides [security]',
     grammarFiles({
@@ -133,6 +146,7 @@ await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
 
 await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
   const wsCrateFiles = (langVer) => ({
+    '.gitignore': '.tmp/\n',
     '.releaserc.json': releasercJson([
       '@willbooster/wb/release-plugin',
       { crate: 'nested-crate', pkgRoot: '.tmp/pkg' },
@@ -157,8 +171,8 @@ await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
   assert.equal((await readJson(cwd, '.releaserc.json')).plugins.length, 3);
 });
 
-// 3. Unbundled package skips dev-only updates and Bun hoisting shifts, while releasing transitive runtime lockfile updates,
-//    inlined devDependencies (`build-ts lib`), and compiled Rust `Cargo.lock` updates via sub-scripts.
+// 3. Unbundled package skips dev-only updates & hoisting shifts, supports prerelease tags & UTF-8 BOM manifests,
+//    and scopes Cargo lockfile checks to shipped crates rather than unpublished CLI tools or test fixtures.
 for (const mode of ['bun', 'yarn-v1', 'yarn-berry']) {
   const isBun = mode === 'bun';
   const build = (oxlint, qs, hoisted = true) =>
@@ -166,16 +180,18 @@ for (const mode of ['bun', 'yarn-v1', 'yarn-berry']) {
       ? runtimeLibFiles({ hoisted, inManifestRelease: true, oxlint, qs })
       : {
           '.releaserc.json': releasercJson('@semantic-release/npm'),
-          ...yarnLibFiles({ berry: mode === 'yarn-berry', oxlint, qs }),
+          ...yarnLibFiles({ berry: mode === 'yarn-berry', bom: mode === 'yarn-v1', oxlint, qs }),
         };
   const pluginCount = async (cwd) =>
     isBun
       ? (await readJson(cwd, 'package.json')).release.plugins.length
       : (await readJson(cwd, '.releaserc.json')).plugins.length;
   const runner = isBun ? 'bun' : 'node';
-  await withRepo(async ({ commitFiles, cwd, runReleaseStep, runRulesStep, tag }) => {
-    await commitFiles('feat: initial lib', build('1.0.0', '6.16.1', false));
-    tag('v1.2.0');
+  await withRepo(async ({ commitFiles, cwd, runBuildStep, runReleaseStep, runRulesStep, tag }) => {
+    await commitFiles('feat: older baseline', build('0.9.0', '6.15.0', false));
+    tag('v1.1.0');
+    await commitFiles('feat: prerelease baseline', build('1.0.0', '6.16.1', false));
+    tag('v1.2.0-beta.1');
     await commitFiles('chore(deps): update dependency oxlint and hoist qs', build('1.1.0', '6.16.1', true));
     runRulesStep({ runner });
     assert.equal(await pluginCount(cwd), 2);
@@ -184,39 +200,56 @@ for (const mode of ['bun', 'yarn-v1', 'yarn-berry']) {
     runRulesStep({ runner });
     assert.equal(await pluginCount(cwd), 3);
     if (isBun) assert.equal(await runReleaseStep(), 'ran-fallback-semantic-release\n');
+    if (mode === 'yarn-v1') {
+      assert.match(runBuildStep('npm'), /built-yarn/u);
+      assert.match(await runReleaseStep('npm'), /released-yarn/u);
+      await fs.writeFile(path.join(cwd, 'package.json'), '\uFEFF{bad json');
+      assert.equal(runBuildStep('npm', false).status, 2);
+    }
   });
 }
 
 await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
-  const wasmLib = (cargoVer, yamlVer) => ({
-    '.releaserc.json': releasercJson('@semantic-release/npm'),
-    'bun.lock': makeBunLock({
-      workspaces: { '': { name: 'wasm-lib', devDependencies: { yaml: yamlVer } } },
-      packages: { yaml: [`yaml@${yamlVer}`, '', {}, `sha512-${yamlVer}`] },
-    }),
+  const prebuiltCargo = ({ cliDep, fixtureDep, serdeVer, tempfileVer }) => ({
+    '.releaserc.json': releasercJson(['@willbooster/wb/release-plugin', { crate: 'core-lib', pkgRoot: '.' }]),
+    'Cargo.lock': `version = 4\n[[package]]\nname = "clap_complete"\nversion = "${cliDep}"\n`,
+    'Cargo.toml': `[workspace]\nmembers = ["lib", "crates/cli"]\n[workspace.dependencies]\nclap_complete = "${cliDep}"\n`,
+    'crates/cli/Cargo.toml':
+      '[package]\nname = "cli"\nversion = "0.0.0"\npublish = false\n[dependencies]\nclap_complete.workspace = true\n',
+    'lib/Cargo.toml': '[package]\nname = "core-lib"\nversion = "0.0.0"\n',
+    'native/Cargo.lock': `version = 4\n[[package]]\nname = "serde"\nversion = "${serdeVer}"\n[[package]]\nname = "tempfile"\nversion = "${tempfileVer}"\n`,
+    'native/Cargo.toml':
+      '[package]\nname = "native-wasm"\nversion = "0.0.0"\npublish = false\n[lib]\ncrate-type = ["cdylib"]\n[dependencies]\nserde = "1.0"\n[dev-dependencies]\ntempfile = "3.0"\n',
     'package.json': JSON.stringify({
-      name: 'wasm-lib',
-      scripts: { build: 'bun run build/wasm && build-ts lib', 'build/wasm': 'cargo build --locked' },
-      devDependencies: { yaml: yamlVer },
+      name: 'prebuilt-wasm',
+      files: ['dist/', 'native/Cargo.lock', 'native/Cargo.toml', 'native/pkg.wasm'],
+      scripts: { build: 'node script/build.ts', 'build-wasm': 'cargo build --manifest-path native/Cargo.toml' },
     }),
-    'rust/Cargo.lock': `[[package]]\nname = "crc32fast"\nversion = "${cargoVer}"\n`,
-    'src/index.ts': "export { stringify } from 'yaml';\n",
+    'script/build.ts': "console.log('cargo xtask build-wasm');\n",
+    'test/fixtures/app/Cargo.lock': `version = 4\n[[package]]\nname = "x"\nversion = "${fixtureDep}"\n`,
   });
-  await commitFiles('feat: initial wasm lib', wasmLib('1.5.0', '2.0.0'));
+  await commitFiles(
+    'feat: initial prebuilt rust',
+    prebuiltCargo({ cliDep: '4.1.0', fixtureDep: '1.0.0', serdeVer: '1.0.0', tempfileVer: '3.1.0' })
+  );
   tag('v1.0.0');
-  await commitFiles('chore(deps): bump inlined yaml', wasmLib('1.5.0', '2.0.1'));
+  await commitFiles(
+    'chore(deps): bump unpublished cli, fixture lock, and native dev-dep',
+    prebuiltCargo({ cliDep: '4.2.0', fixtureDep: '1.1.0', serdeVer: '1.0.0', tempfileVer: '3.2.0' })
+  );
   runRulesStep();
-  assert.equal((await readJson(cwd, '.releaserc.json')).plugins.length, 3);
+  assert.equal((await readJson(cwd, '.releaserc.json')).plugins.length, 2);
 
-  await commitFiles('feat: reset baseline', wasmLib('1.5.0', '2.0.1'));
-  tag('v1.1.0');
-  await commitFiles('chore(deps): bump rust Cargo.lock via sub-script', wasmLib('1.5.1', '2.0.1'));
+  await commitFiles(
+    'chore(deps): bump shipped native serde lock',
+    prebuiltCargo({ cliDep: '4.2.0', fixtureDep: '1.1.0', serdeVer: '1.0.1', tempfileVer: '3.2.0' })
+  );
   runRulesStep();
   assert.equal((await readJson(cwd, '.releaserc.json')).plugins.length, 3);
 });
 
-// 4. Bundled CLI skips lint-only devDependency bumps while releasing bundled dependency updates;
-//    service detection works independently for explicit `trigger_deploy_workflow` and unoptioned default commit-analyzer.
+// 4. Bundled CLI follows relative imports outside `src/`, tests workflow input mapping for `trigger_deploy_workflow`,
+//    and preserves `.releaserc.yml` / `extends` / JS release configs without adding `@semantic-release/npm`.
 await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
   const bundledFiles = (coreVer, oxlintVer) => ({
     'bun.lock': makeBunLock({
@@ -231,7 +264,8 @@ await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
       scripts: { build: 'build-ts app' },
       devDependencies: { '@yarnpkg/core': coreVer, oxlint: oxlintVer },
     }),
-    'src/index.ts': "import { Configuration } from '@yarnpkg/core';\nconsole.log(Configuration);\n",
+    'runtime.ts': "import { Configuration } from '@yarnpkg/core';\nexport { Configuration };\n",
+    'src/index.ts': "import { Configuration } from '../runtime';\nconsole.log(Configuration);\n",
   });
   await commitFiles('feat: initial bundled cli', {
     '.releaserc.json': releasercJson('@willbooster/wb'),
@@ -254,223 +288,126 @@ await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
   });
   tag('v1.0.0');
   await commitFiles('build(deps): update base container digest', { Dockerfile: 'FROM oven/bun:1.5.0\n' });
+  runRulesStep({ triggerDeployWorkflow: '' });
+  assert.equal((await readJson(cwd, '.releaserc.json')).plugins.length, 2);
   runRulesStep({ triggerDeployWorkflow: 'deploy-production.yml' });
   assert.equal((await readJson(cwd, '.releaserc.json')).plugins.length, 3);
 });
 
 await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
-  await commitFiles('feat: initial github-only service with default commit-analyzer custom noteKeywords', {
-    '.releaserc.json': JSON.stringify({
-      plugins: [
-        ['@semantic-release/commit-analyzer', { parserOpts: { noteKeywords: ['BREAKING'] } }],
-        '@semantic-release/github',
-      ],
-    }),
+  await commitFiles('feat: github-only service with .releaserc.yml', {
+    '.releaserc.yml':
+      'branches: [main]\nplugins:\n  - ["@semantic-release/commit-analyzer", {"parserOpts": {"noteKeywords": ["BREAKING"]}}]\n  - "@semantic-release/github"\n',
     'package.json': JSON.stringify({ name: 'web-service', private: true }),
   });
   tag('v1.0.0');
   await commitFiles('build(deps): update base container digest', { Dockerfile: 'FROM oven/bun:1.5.0\n' });
   runRulesStep();
-  const updated = await readJson(cwd, '.releaserc.json');
+  await assert.rejects(fs.access(path.join(cwd, '.releaserc.json')));
+  const updated = Bun.YAML.parse(await fs.readFile(path.join(cwd, '.releaserc.yml'), 'utf8'));
+  assert.deepEqual(updated.branches, ['main']);
   assert.equal(updated.plugins.length, 3);
-  assert.ok(updated.plugins[0][1].parserOpts.breakingHeaderPattern);
+  assert.equal(updated.plugins.includes('@semantic-release/npm'), false);
   assert.deepEqual(updated.plugins[0][1].parserOpts.noteKeywords, ['BREAKING']);
 });
 
-// 5. multi-semantic-release monorepo: routes rootFiles (including changed patch paths) exclusively to affected workspaces,
-//    even when caller rootFiles.packages restricts a separate root file to another workspace.
 await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
-  const initialRoot = monorepoFiles({ oxlint: '1.0.0', patchTag: 'v1', semver: '7.8.0' });
+  await commitFiles('feat: github-only service with extends', {
+    '.releaserc.json': JSON.stringify({ extends: './shared-release.json' }),
+    'package.json': JSON.stringify({ name: 'extended-service', private: true }),
+    'shared-release.json': JSON.stringify({
+      branches: ['main'],
+      plugins: ['@semantic-release/commit-analyzer', '@semantic-release/github'],
+    }),
+  });
+  tag('v1.0.0');
+  await commitFiles('chore(deps): update service pin', { Dockerfile: 'FROM oven/bun:1.5.1\n' });
+  runRulesStep();
+  const updated = await readJson(cwd, '.releaserc.json');
+  assert.equal(updated.extends, './shared-release.json');
+  assert.equal(updated.plugins.length, 3);
+  assert.equal(updated.plugins.includes('@semantic-release/npm'), false);
+});
+
+// 5. multi-semantic-release monorepo preserves caller `multi-release.rootFiles`, attaches workspace-scoped plugin,
+//    and tracks added/removed dependencies across local `workspace:*` edges in Bun and Yarn Berry.
+await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
   await commitFiles('feat: initial monorepo', {
     '.releaserc.json': releasercJson('@willbooster/wb'),
     'packages/cfg/package.json': JSON.stringify({ name: '@scope/cfg', scripts: {} }),
     'packages/cli/package.json': JSON.stringify({
       name: '@scope/cli',
       scripts: { build: 'build-ts app' },
-      dependencies: { semver: '^7.8.0' },
+      dependencies: { '@scope/core': 'workspace:*', semver: '^7.8.0' },
     }),
     'shared.json': '{"v":1}\n',
-    ...initialRoot,
+    ...monorepoFiles({ coreHasSemver: false, oxlint: '1.0.0', patchTag: 'v1', semver: '7.8.0' }),
   });
   tag('@scope/cfg@1.0.0');
   tag('@scope/cli@1.0.0');
 
   await commitFiles(
     'chore(deps): update dependency oxlint to v1.1.0',
-    monorepoFiles({ oxlint: '1.1.0', patchTag: 'v1', semver: '7.8.0' })
+    monorepoFiles({ coreHasSemver: false, oxlint: '1.1.0', patchTag: 'v1', semver: '7.8.0' })
+  );
+  runRulesStep();
+  assert.equal((await readJson(cwd, '.releaserc.json')).plugins.length, 2);
+
+  await commitFiles('docs: bump shared.json for cfg', { 'shared.json': '{"v":2}\n' });
+  await commitFiles(
+    'chore(deps): update local semver patch',
+    monorepoFiles({ coreHasSemver: false, oxlint: '1.1.0', patchTag: 'v2', semver: '7.8.0' })
   );
   runRulesStep();
   assert.deepEqual((await readJson(cwd, 'package.json'))['multi-release'], {
-    rootFiles: { files: ['shared.json'], packages: ['@scope/cfg'] },
+    rootFiles: { files: ['shared.json'], packages: ['@scope/cfg'], release: 'major' },
   });
-
-  await commitFiles(
-    'chore(deps): update local semver patch',
-    monorepoFiles({ oxlint: '1.1.0', patchTag: 'v2', semver: '7.8.0' })
+  const rcAfterPatch = await readJson(cwd, '.releaserc.json');
+  const [pluginPath, pluginCfg] = rcAfterPatch.plugins[0];
+  const plugin = require(pluginPath);
+  assert.equal(plugin.analyzeCommits(pluginCfg, { cwd: path.join(cwd, 'packages/cfg') }), null);
+  assert.equal(plugin.analyzeCommits(pluginCfg, { cwd: path.join(cwd, 'packages/cli') }), 'patch');
+  assert.match(
+    plugin.generateNotes(pluginCfg, { cwd: path.join(cwd, 'packages/cli') }),
+    /patches\/semver@7\.8\.0\.patch/u
   );
-  runRulesStep();
-  const patchRootFiles = (await readJson(cwd, 'package.json'))['multi-release'].rootFiles;
-  assert.deepEqual(patchRootFiles.packages, ['@scope/cli']);
-  assert.ok(patchRootFiles.files.includes('patches/semver@7.8.0.patch'));
   tag('@scope/cli@1.0.1');
 
-  await commitFiles(
-    'chore(deps): lock file maintenance',
-    monorepoFiles({ oxlint: '1.1.0', patchTag: 'v2', semver: '7.8.1' })
-  );
+  await commitFiles('chore(deps): promote hoisted semver into workspace dependency', {
+    '.releaserc.json': releasercJson('@willbooster/wb'),
+    ...monorepoFiles({ coreHasSemver: true, oxlint: '1.1.0', patchTag: 'v2', semver: '7.8.0' }),
+  });
   runRulesStep();
-  assert.deepEqual((await readJson(cwd, 'package.json'))['multi-release'].rootFiles.packages, ['@scope/cli']);
+  const [wsPluginPath, wsPluginCfg] = (await readJson(cwd, '.releaserc.json')).plugins[0];
+  assert.equal(require(wsPluginPath).analyzeCommits(wsPluginCfg, { cwd: path.join(cwd, 'packages/cli') }), 'patch');
+});
+
+await withRepo(async ({ commitFiles, cwd, runRulesStep, tag }) => {
+  const yarnWs = (withOpt) => ({
+    '.releaserc.json': releasercJson('@semantic-release/npm'),
+    'package.json': JSON.stringify({
+      name: 'yarn-mono',
+      private: true,
+      workspaces: ['packages/*'],
+      devDependencies: { '@anolilab/multi-semantic-release': '4.6.9' },
+    }),
+    'packages/cli/package.json': JSON.stringify({ name: '@scope/cli', dependencies: { '@scope/core': 'workspace:*' } }),
+    'packages/core/package.json': JSON.stringify({
+      name: '@scope/core',
+      private: true,
+      ...(withOpt ? { optionalDependencies: { semver: '^7.8.0' } } : {}),
+    }),
+    'yarn.lock': `__metadata:\n  version: 8\n\n"@scope/core@workspace:packages/core":\n  version: 0.0.0-use.local\n  resolution: "@scope/core@workspace:packages/core"\n${withOpt ? '\n"semver@npm:^7.8.0":\n  version: 7.8.0\n  resolution: "semver@npm:7.8.0"\n  checksum: sv780\n' : ''}`,
+  });
+  await commitFiles('feat: initial yarn workspace', yarnWs(true));
+  tag('@scope/cli@1.0.0');
+  await commitFiles('chore(deps): drop optional workspace dependency', yarnWs(false));
+  runRulesStep({ runner: 'node' });
+  const [pluginPath, pluginCfg] = (await readJson(cwd, '.releaserc.json')).plugins[0];
+  assert.equal(require(pluginPath).analyzeCommits(pluginCfg, { cwd: path.join(cwd, 'packages/cli') }), 'patch');
 });
 
 console.log('Checked default-branch and forced dependency patch release rules.');
-
-function releasercJson(publishPlugin) {
-  return JSON.stringify({ plugins: [['@semantic-release/commit-analyzer', analyzerOptions], publishPlugin] });
-}
-
-async function readJson(cwd, relativePath) {
-  return JSON.parse(await fs.readFile(path.join(cwd, relativePath), 'utf8'));
-}
-
-function grammarFiles({ cc, copiedGrammar, crossSpawn, lang, oxlint, runtime, testHelper }) {
-  return {
-    'Cargo.lock': `[[package]]\nname = "cc"\nversion = "${cc}"\n`,
-    'Cargo.toml': `[package]\nname = "example-grammar"\nversion = "0.0.0"\n[dependencies]\ntree-sitter-language = "${lang}"\n[dev-dependencies]\ntest-helper = "${testHelper}"\n`,
-    'bun.lock': makeBunLock({
-      workspaces: {
-        '': {
-          name: 'example-grammar',
-          devDependencies: { '@willbooster/tree-sitter-base': copiedGrammar, oxlint },
-          peerDependencies: { runtime: '>=1.0.0' },
-        },
-      },
-      packages: {
-        '@willbooster/tree-sitter-base': [
-          `@willbooster/tree-sitter-base@${copiedGrammar}`,
-          '',
-          {},
-          `sha512-tsb-${copiedGrammar}`,
-        ],
-        'cross-spawn': [`cross-spawn@${crossSpawn}`, '', {}, `sha512-cs-${crossSpawn}`],
-        oxlint: [`oxlint@${oxlint}`, '', { dependencies: { 'cross-spawn': `^${crossSpawn}` } }, `sha512-ox-${oxlint}`],
-        runtime: [`runtime@${runtime}`, '', {}, `sha512-rt-${runtime}`],
-      },
-    }),
-    'package.json': JSON.stringify({
-      name: 'example-grammar',
-      scripts: { 'build-wasm': 'script/generate --build-wasm' },
-      devDependencies: { '@willbooster/tree-sitter-base': copiedGrammar, oxlint, runtime },
-      peerDependencies: { runtime: '>=1.0.0' },
-      overrides: { 'cross-spawn': crossSpawn },
-    }),
-  };
-}
-
-function runtimeLibFiles({ hoisted = true, inManifestRelease = false, oxlint, qs }) {
-  const pkg = {
-    name: 'runtime-lib',
-    scripts: { build: 'build-ts lib' },
-    dependencies: { 'http-client': '1.0.0' },
-    devDependencies: { oxlint },
-    ...(inManifestRelease && { release: JSON.parse(releasercJson('@willbooster/wb')) }),
-  };
-  const packages = hoisted
-    ? {
-        'http-client': ['http-client@1.0.0', '', { dependencies: { qs: '^6.16.0' } }, 'sha512-hc1'],
-        oxlint: [`oxlint@${oxlint}`, '', {}, `sha512-ox-${oxlint}`],
-        qs: [`qs@${qs}`, '', {}, `sha512-qs-${qs}`],
-      }
-    : {
-        'http-client': ['http-client@1.0.0', '', { dependencies: { qs: '^6.16.0' } }, 'sha512-hc1'],
-        'http-client/qs': [`qs@${qs}`, '', {}, `sha512-qs-${qs}`],
-        oxlint: [`oxlint@${oxlint}`, '', { dependencies: { qs: '^5.0.0' } }, `sha512-ox-${oxlint}`],
-        qs: ['qs@5.0.0', '', {}, 'sha512-qs-5'],
-      };
-  return {
-    'bun.lock': makeBunLock({
-      workspaces: {
-        '': { name: 'runtime-lib', dependencies: { 'http-client': '1.0.0' }, devDependencies: { oxlint } },
-      },
-      packages,
-    }),
-    'package.json': JSON.stringify(pkg),
-  };
-}
-
-function yarnLibFiles({ berry = false, oxlint, qs }) {
-  return {
-    'package.json': JSON.stringify({
-      name: 'yarn-runtime-lib',
-      scripts: { build: 'build-ts lib' },
-      dependencies: { 'http-client': '1.0.0' },
-      devDependencies: { oxlint },
-    }),
-    'yarn.lock': berry
-      ? `__metadata:\n  version: 8\n\n"http-client@npm:1.0.0":\n  version: 1.0.0\n  resolution: "http-client@npm:1.0.0"\n  dependencies:\n    qs: "npm:^6.16.0"\n  checksum: hc1\n\n"oxlint@npm:${oxlint}":\n  version: ${oxlint}\n  resolution: "oxlint@npm:${oxlint}"\n  checksum: ox-${oxlint}\n\n"qs@npm:^6.16.0":\n  version: ${qs}\n  resolution: "qs@npm:${qs}"\n  checksum: qs-${qs}\n`
-      : `# yarn lockfile v1\n\nhttp-client@1.0.0:\n  version "1.0.0"\n  integrity sha512-hc1\n  dependencies:\n    qs "^6.16.0"\n\noxlint@${oxlint}:\n  version "${oxlint}"\n  integrity sha512-ox-${oxlint}\n\nqs@^6.16.0:\n  version "${qs}"\n  integrity sha512-qs-${qs}\n`,
-  };
-}
-
-function monorepoFiles({ oxlint, patchTag, semver }) {
-  const devDependencies = { '@anolilab/multi-semantic-release': '4.6.9', oxlint };
-  const patchedDependencies = { 'semver@7.8.0': 'patches/semver@7.8.0.patch' };
-  return {
-    'bun.lock': makeBunLock({
-      patchedDependencies,
-      workspaces: {
-        '': { name: 'monorepo-root', devDependencies },
-        'packages/cfg': { name: '@scope/cfg' },
-        'packages/cli': { name: '@scope/cli', dependencies: { semver: '^7.8.0' } },
-      },
-      packages: {
-        '@anolilab/multi-semantic-release': ['@anolilab/multi-semantic-release@4.6.9', '', {}, 'sha512-msr1'],
-        oxlint: [`oxlint@${oxlint}`, '', {}, `sha512-ox-${oxlint}`],
-        semver: [`semver@${semver}`, '', {}, `sha512-sv-${semver}`],
-      },
-    }),
-    'package.json': JSON.stringify({
-      name: 'monorepo-root',
-      private: true,
-      'multi-release': { rootFiles: { files: ['shared.json'], packages: ['@scope/cfg'] } },
-      patchedDependencies,
-      workspaces: ['packages/*'],
-      devDependencies,
-    }),
-    'patches/semver@7.8.0.patch': `--- a/index.js\n+++ b/index.js\n@@ -1 +1 @@\n-v0\n+${patchTag}\n`,
-  };
-}
-
-function evaluatesStepIf(opts) {
-  return Boolean(evaluateWorkflowExpr(rulesStep.if, opts));
-}
-
-function evaluateWorkflowExpr(
-  rawExpr,
-  { actor = 'renovate[bot]', defaultBranch = 'main', eventName = 'push', ref = 'refs/heads/main', stale = '' } = {}
-) {
-  assert.equal(typeof rawExpr, 'string', 'Expected workflow expression string');
-  const context = JSON.parse(
-    JSON.stringify({
-      github: {
-        actor,
-        event: { repository: { default_branch: defaultBranch } },
-        event_name: eventName,
-        ref,
-      },
-      steps: { 'stale-check': { outputs: { stale } } },
-    }),
-    data.reviver
-  );
-  const trimmed = rawExpr.trim();
-  const inner = trimmed.startsWith('${{') && trimmed.endsWith('}}') ? trimmed.slice(3, -2).trim() : trimmed;
-  const { tokens } = new Lexer(inner).lex();
-  const expression = new Parser(tokens, ['github', 'steps'], []).parse();
-  return JSON.parse(JSON.stringify(new Evaluator(expression, context).evaluate(), data.replacer));
-}
-
-function makeBunLock({ packages, patchedDependencies, workspaces }) {
-  return `${JSON.stringify({ lockfileVersion: 1, ...(patchedDependencies ? { patchedDependencies } : {}), workspaces, packages }, undefined, 2)}\n`;
-}
 
 async function withRepo(fn) {
   await fs.mkdir('.tmp', { recursive: true });
@@ -494,29 +431,100 @@ async function withRepo(fn) {
       runner = 'bun',
       triggerDeployWorkflow = '',
     } = {}) => {
-      const ctx = { actor, defaultBranch, eventName, ref };
+      const ctx = { actor, defaultBranch, eventName, ref, runner, triggerDeployWorkflow };
       assert.equal(evaluatesStepIf(ctx), true, `Expected release-rules step to run for ${JSON.stringify(ctx)}`);
-      const forceAll = Boolean(evaluateWorkflowExpr(rulesStep.env?.FORCE_ALL, ctx));
-      return runBash(
-        cwd,
-        rulesStep.run.replace("${{ steps.env-info.outputs.runner == 'bun' && 'bun' || 'node' }}", runner),
-        {
-          FORCE_ALL: String(forceAll),
-          RUNNER_TEMP: cwd,
-          TRIGGER_DEPLOY_WORKFLOW: triggerDeployWorkflow,
-        }
-      );
+      return runBash(cwd, actionStep.run, { GITHUB_ACTION_PATH: actionDir, RUNNER_TEMP: cwd, ...evaluateStepEnv(ctx) });
     };
-    const runReleaseStep = async () => {
+    const runBuildStep = (runner = 'bun', checkStatus = true) =>
+      runBash(cwd, buildStep.run.replace('${{ steps.env-info.outputs.runner }}', runner), {}, checkStatus);
+    const runReleaseStep = async (runner = 'bun') => {
       const fakeBin = path.join(cwd, 'node_modules/semantic-release/bin/semantic-release.js');
       await fs.mkdir(path.dirname(fakeBin), { recursive: true });
       await fs.writeFile(fakeBin, 'console.log("ran-fallback-semantic-release");\n');
-      return runBash(cwd, releaseStep.run.replace('${{ steps.env-info.outputs.runner }}', 'bun'));
+      return runBash(cwd, releaseStep.run.replace('${{ steps.env-info.outputs.runner }}', runner));
     };
-    await fn({ commitFiles, cwd, runReleaseStep, runRulesStep, tag: (name) => git('tag', name) });
+    await fn({ commitFiles, cwd, runBuildStep, runReleaseStep, runRulesStep, tag: (name) => git('tag', name) });
   } finally {
     await fs.rm(cwd, { force: true, recursive: true });
   }
+}
+
+function evaluatesStepIf(opts) {
+  return Boolean(evaluateWorkflowExpr(rulesStep.if, opts));
+}
+
+function evaluateStepEnv(ctx) {
+  const actionInputs = Object.fromEntries(
+    Object.entries(action.inputs ?? {}).map(([name, spec]) => {
+      const raw = rulesStep.with?.[name];
+      const val = raw === undefined ? (spec?.default ?? '') : evaluateWorkflowExpr(raw, ctx);
+      return [name, String(val ?? '')];
+    })
+  );
+  return Object.fromEntries(
+    Object.entries(actionStep.env ?? {}).map(([key, raw]) => [
+      key,
+      raw === undefined ? '' : String(evaluateActionExpr(raw, actionInputs) ?? ''),
+    ])
+  );
+}
+
+function evaluateWorkflowExpr(
+  rawExpr,
+  {
+    actor = 'renovate[bot]',
+    defaultBranch = 'main',
+    eventName = 'push',
+    ref = 'refs/heads/main',
+    runner = 'bun',
+    stale = '',
+    triggerDeployWorkflow = '',
+  } = {}
+) {
+  return evaluateExpr(rawExpr, ['github', 'inputs', 'steps'], {
+    github: {
+      actor,
+      event: { repository: { default_branch: defaultBranch } },
+      event_name: eventName,
+      ref,
+    },
+    inputs: { trigger_deploy_workflow: triggerDeployWorkflow },
+    steps: {
+      'env-info': { outputs: { runner } },
+      'stale-check': { outputs: { stale } },
+    },
+  });
+}
+
+function evaluateActionExpr(rawExpr, inputs) {
+  return evaluateExpr(rawExpr, ['inputs'], { inputs });
+}
+
+function evaluateExpr(rawExpr, allowedContexts, rawContext) {
+  assert.equal(typeof rawExpr, 'string', 'Expected workflow expression string');
+  const context = JSON.parse(JSON.stringify(rawContext), data.reviver);
+  const trimmed = rawExpr.trim();
+  const inner = trimmed.startsWith('${{') && trimmed.endsWith('}}') ? trimmed.slice(3, -2).trim() : trimmed;
+  const { tokens } = new Lexer(inner).lex();
+  const expression = new Parser(tokens, allowedContexts, []).parse();
+  return JSON.parse(JSON.stringify(new Evaluator(expression, context).evaluate(), data.replacer));
+}
+
+async function readJson(cwd, relativePath) {
+  const raw = await fs.readFile(path.join(cwd, relativePath), 'utf8');
+  return JSON.parse(raw.replace(/^\uFEFF/u, ''));
+}
+
+function runBash(cwd, script, extraEnv = {}, checkStatus = true) {
+  const result = spawnSync('bash', ['--noprofile', '--norc', '-e', '-c', script], {
+    cwd,
+    encoding: 'utf8',
+    env: { ...isolatedEnv, ...extraEnv },
+  });
+  if (result.error) throw result.error;
+  if (!checkStatus) return result;
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  return result.stdout;
 }
 
 function runChecked(cwd, cmd, args, extraEnv = {}) {
@@ -524,15 +532,4 @@ function runChecked(cwd, cmd, args, extraEnv = {}) {
   if (result.error) throw result.error;
   assert.equal(result.status, 0, result.stdout + result.stderr);
   return result.stdout.trim();
-}
-
-function runBash(cwd, script, extraEnv = {}) {
-  const result = spawnSync('bash', ['--noprofile', '--norc', '-e', '-c', script], {
-    cwd,
-    encoding: 'utf8',
-    env: { ...isolatedEnv, ...extraEnv },
-  });
-  if (result.error) throw result.error;
-  assert.equal(result.status, 0, result.stdout + result.stderr);
-  return result.stdout;
 }

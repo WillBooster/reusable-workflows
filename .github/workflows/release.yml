@@ -358,8 +358,11 @@ jobs:
       - if: ${{ !inputs.skip_build }}
         name: Build
         run: |
-          if node -e 'const s = JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).scripts; process.exit(typeof s?.build === "string" ? 0 : 1)'; then
+          node -e 'const fs = require("node:fs"); if (!fs.existsSync("package.json")) process.exit(1); let s; try { s = JSON.parse(fs.readFileSync("package.json", "utf8").replace(/^\uFEFF/, "")).scripts; } catch (e) { console.error(`::error::Cannot parse package.json: ${e.message}`); process.exit(2); } process.exit(typeof s?.build === "string" ? 0 : 1)' && rc=0 || rc=$?
+          if [[ $rc -eq 0 ]]; then
             ${{ steps.env-info.outputs.runner }} run build
+          elif [[ $rc -ne 1 ]]; then
+            exit $rc
           fi
         env:
           # The consumer build script loads env vars through wb/fnox (step-scoped; see the fnox
@@ -424,7 +427,7 @@ jobs:
         run: |
           node -e '
             const fs = require("node:fs");
-            const read = (path) => (fs.existsSync(path) ? JSON.parse(fs.readFileSync(path, "utf8")) : {});
+            const read = (path) => (fs.existsSync(path) ? JSON.parse(fs.readFileSync(path, "utf8").replace(/^\uFEFF/, "")) : {});
             const { release, scripts } = read("package.json");
             // semantic-release publishes to npm unless a plugin list says otherwise.
             const configured = (release ?? read(".releaserc.json")).plugins ?? ["@semantic-release/npm"];
@@ -479,299 +482,23 @@ jobs:
       - if: ${{ steps.stale-check.outputs.stale != 'true' && (github.ref == 'refs/heads/release' || (github.event_name == 'workflow_dispatch' && github.actor != 'github-actions[bot]') || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.event.repository.default_branch && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))) }}
         id: release-rules
         name: Make unreleased commits or runtime dependency updates release at least a patch
-        # semantic-release takes the highest release type of all analyzers, so the added one never lowers what the
-        # caller's rules decide. It comes first, with rules for every release type, because a package's own release
-        # configuration may take over only the first analyzer.
-        run: |
-          ${{ steps.env-info.outputs.runner == 'bun' && 'bun' || 'node' }} - <<'EOF'
-          const { spawnSync } = require("node:child_process"), crypto = require("node:crypto"), fs = require("node:fs"), path = require("node:path"), vm = require("node:vm");
-          const PJ = "package.json", BL = "bun.lock", YL = "yarn.lock", CT = "Cargo.toml", CL = "Cargo.lock", RC = ".releaserc.json", SR = "@semantic-release/", WB = "@willbooster/wb";
-          const DP = "dependencies", OD = "optionalDependencies", DD = "devDependencies", PD = "peerDependencies", BD = "build-dependencies";
-          if (!fs.existsSync(PJ)) process.exit();
-          const maxBuf = 256 * 1024 * 1024;
-          const run = (c, a, input) => spawnSync(c, a, { encoding: "utf8", input, maxBuffer: maxBuf });
-          const must = (c, a, input) => { const r = run(c, a, input); if (r.error || r.status !== 0) throw r.error ?? new Error(r.stderr || `${c} failed`); return r.stdout; };
-          const bunEval = (js, s) => run("bun", ["-e", `const d=require("node:fs").readFileSync(0,"utf8");process.stdout.write(JSON.stringify(${js}))`], s);
-          const txt = (f) => fs.readFileSync(f, "utf8"), jRead = (f) => JSON.parse(txt(f)), jWrite = (f, v) => fs.writeFileSync(f, JSON.stringify(v, undefined, 2));
-          const pubDeps = (p) => ({ ...p?.[DP], ...p?.[OD] }), allDeps = (p, r) => ({ ...r?.[DD], ...p?.[DD], ...pubDeps(p) });
-          const isNamed = (f, s) => f === s || f.endsWith(`/${s}`), pkgPath = (d) => (d === "." ? PJ : `${d}/${PJ}`);
-          const manifest = jRead(PJ), inPkg = Boolean(manifest.release), relCfg = manifest.release ?? (fs.existsSync(RC) ? jRead(RC) : {});
-          const usesMulti = Boolean(allDeps(manifest)["@anolilab/multi-semantic-release"]), settings = manifest["multi-release"];
-          const extMulti = usesMulti && !settings && fs.readdirSync(".").find((n) => /^(\.multi-releaserc|multi-release\.config\.)/u.test(n));
-          const writeMulti = (files, packages) => extMulti
-          ? console.log(`::warning::Move the settings in ${extMulti} to "multi-release" in package.json to release packages for a changed bun.lock.`)
-          : jWrite(PJ, { ...manifest, "multi-release": { ...settings, rootFiles: { ...settings?.rootFiles, files, ...(packages ? { packages } : {}) } } });
-          if (process.env.FORCE_ALL === "true") {
-          if (usesMulti) writeMulti([...new Set([...(settings?.rootFiles?.files ?? []), BL])]);
-          addAnalyzer([{ breaking: true, release: "major" }, { type: "feat", release: "minor" }, { release: "patch" }]);
-          process.exit();
-          }
-          const depRules = [{ breaking: true, release: "major" }, ...["chore", "build"].flatMap((type) => ["deps", "deps-*"].map((scope) => ({ type, scope, release: "patch" })))];
-          const plugins = (relCfg.plugins ?? [`${SR}npm`]).map((p) => [p].flat()), pubPlugins = plugins.filter(([n, o]) => (n === `${SR}npm` && o?.npmPublish !== false) || n === WB || n === `${WB}/release-plugin`);
-          const deploysSvc = Boolean(process.env.TRIGGER_DEPLOY_WORKFLOW) || !pubPlugins.length || plugins.some(([n, o]) => n === `${SR}exec` && (o?.publishCmd || /\bdeploy\b/u.test(o?.prepareCmd ?? "")));
-          const tracked = must("git", ["ls-files"]).split("\n").filter(Boolean), trackedSet = new Set(tracked), tags = must("git", ["tag", "--merged", "HEAD"]).split("\n").filter(Boolean);
-          const bunLock = fs.existsSync(BL) ? parseJsonc(txt(BL)) : undefined, cache = new Map(), rCache = new Map(), wsDirs = findWs();
-          if (usesMulti) {
-          const noPriv = settings?.ignorePrivate ?? true, allowed = settings?.rootFiles?.packages, cFiles = settings?.rootFiles?.files ?? [], aff = [], cAff = [];
-          for (const d of wsDirs) {
-          const p = jRead(pkgPath(d));
-          if ((noPriv && p.private) || !p.name) continue;
-          const raw = settings?.tagFormat ?? "${name}@${version}";
-          const t = findTag(raw.includes("${") ? vm.runInNewContext(`\`${raw.replaceAll("\\", "\\\\").replaceAll("`", "\\`")}\``, { name: p.name, version: "${version}" }) : raw);
-          if (t && cFiles.length && (!allowed?.length || allowed.includes(p.name)) && gitDiff(t, cFiles).length) cAff.push(p.name);
-          if (!hasDepCommit(t)) continue;
-          if (deploysSvc) aff.push({ d, f: t ? gitDiff(t) : [], n: p.name });
-          else if (t) { const r = pkgChanges(d, t); if (r.c) aff.push({ d, f: r.f, n: p.name }); }
-          }
-          if (aff.length) writeMulti([...new Set([...cFiles, ...[BL, YL].filter((f) => fs.existsSync(f)), ...aff.flatMap((p) => [p.d, ...p.f])])], [...new Set([...aff.map((p) => p.n), ...cAff])]);
-          process.exit();
-          }
-          const lastTag = findTag(relCfg.tagFormat ?? "v${version}");
-          if (!hasDepCommit(lastTag)) process.exit();
-          const pkgDirs = [...new Set(pubPlugins.map(([, o]) => { const d = o?.pkgRoot ? path.posix.normalize(o.pkgRoot).replace(/\/+$/u, "") || "." : "."; return trackedSet.has(pkgPath(d)) ? d : "."; }))];
-          const crates = [...new Set(pubPlugins.map(([, o]) => o?.crate).filter(Boolean))];
-          if (deploysSvc || (lastTag && (crates.some((c) => crateDiff(c, lastTag).length) || pkgDirs.some((d) => pkgChanges(d, lastTag).c)))) addAnalyzer(depRules);
-          function findWs() {
-          if (bunLock) return Object.keys(bunLock.workspaces ?? {}).filter((d) => d && trackedSet.has(pkgPath(d)));
-          const pats = Array.isArray(manifest.workspaces) ? manifest.workspaces : (manifest.workspaces?.packages ?? []);
-          return pats.flatMap((p) => fs.globSync(`${p}/${PJ}`)).map((f) => path.posix.normalize(path.dirname(f)).replaceAll("\\", "/")).filter((d) => trackedSet.has(pkgPath(d)));
-          }
-          function addAnalyzer(releaseRules) {
-          const an = `${SR}commit-analyzer`, list = relCfg.plugins ?? [an, `${SR}release-notes-generator`, `${SR}npm`, `${SR}github`], opts = list.map((p) => [p].flat()).find(([n]) => n === an)?.[1];
-          const hasBrk = opts?.preset === "conventionalcommits" || Boolean(opts?.parserOpts?.breakingHeaderPattern);
-          if (!hasBrk && !((!opts?.preset || opts.preset === "angular") && !opts?.parserOpts?.headerPattern)) {
-          console.log(`::warning::No analyzer options in ${inPkg ? PJ : RC} say how to parse breaking headers, so the commits of this release follow only the rules of the repository.`);
-          return;
-          }
-          const pat = "^(\\w*)(?:\\(((?:(?!\\)!?: ).)*)\\))?";
-          const parserOpts = hasBrk ? opts.parserOpts : { headerPattern: `${pat}!?: (.*)$`, breakingHeaderPattern: `${pat}!: (.*)$`, noteKeywords: ["BREAKING CHANGE", "BREAKING-CHANGE"], ...opts?.parserOpts };
-          relCfg.plugins = [[an, { ...opts, ...(parserOpts ? { parserOpts } : {}), releaseRules }], ...list];
-          jWrite(inPkg ? PJ : RC, inPkg ? { ...manifest, release: relCfg } : relCfg);
-          }
-          function findTag(tpl) {
-          const re = new RegExp(`^${tpl.replaceAll(/[.*+?^${}()|[\]\\]/gu, "\\$&").replace("\\$\\{version\\}", "(\\d+)\\.(\\d+)\\.(\\d+)")}$`, "u");
-          let best;
-          for (const tag of tags) {
-          const m = re.exec(tag), v = m && [+m[1], +m[2], +m[3]];
-          if (v && (!best || (v[0] - best.v[0] || v[1] - best.v[1] || v[2] - best.v[2]) > 0)) best = { tag, v };
-          }
-          return best?.tag;
-          }
-          function hasDepCommit(t) { return /^(?:chore|build)\(deps(?:-.*)?\)!?: /mu.test(must("git", ["log", "--format=%s", "--end-of-options", t ? `refs/tags/${t}..HEAD` : "HEAD"])); }
-          function crateDiff(n, t) { const f = tracked.find((p) => isNamed(p, CT) && readH(p, parseToml)?.package?.name === n); return f ? cargoDiff(f, t) : []; }
-          function pkgChanges(dir, tag) {
-          const mp = pkgPath(dir), bTxt = gitShow(tag, mp);
-          if (bTxt === undefined) return { c: true, f: [mp] };
-          const hPkg = jRead(mp), bPkg = JSON.parse(bTxt);
-          if (pkgFields(hPkg) !== pkgFields(bPkg)) return { c: true, f: [mp] };
-          const cg = dir === "." ? CT : `${dir}/${CT}`;
-          if (trackedSet.has(cg) && readH(cg, parseToml)?.package?.name) { const cf = cargoDiff(cg, tag); if (cf.length) return { c: true, f: cf }; }
-          const bld = expandBuild(dir, hPkg);
-          if (/\bcargo\b/u.test(bld)) {
-          const lk = tracked.filter((f) => isNamed(f, CL)), ch = [...(lk.length ? gitDiff(tag, lk) : []), ...tracked.filter((f) => isNamed(f, CT)).flatMap((f) => cargoDiff(f, tag))];
-          if (ch.length) return { c: true, f: [...new Set(ch)] };
-          }
-          if (/\b(?:uv|poetry)\b/u.test(bld)) { const py = tracked.filter((f) => /(?:^|\/)(?:uv|poetry)\.lock$/u.test(f)), ch = py.length ? gitDiff(tag, py) : []; if (ch.length) return { c: true, f: ch }; }
-          const roots = shippedRoots(dir);
-          if (!roots.length) return { c: false, f: [] };
-          const bRef = `refs/tags/${tag}`;
-          if (bunLock) {
-          const bLock = readT(tag, BL, parseJsonc);
-          if (!bLock) return { c: true, f: [BL] };
-          const wk = dir === "." ? "" : dir, hc = bunClosure(bunLock, wk, roots, "HEAD"), bc = bunClosure(bLock, wk, roots, bRef);
-          return hc.sig === bc.sig ? { c: false, f: [] } : { c: true, f: [...gitDiff(tag, [BL]), ...[...hc.patches].filter(([p, b]) => bc.patches.get(p) !== b).map(([p]) => p)] };
-          }
-          if (fs.existsSync(YL)) {
-          const hy = readH(YL, parseYarn), by = readT(tag, YL, parseYarn);
-          if (!by) return { c: true, f: [YL] };
-          const c = yarnClosure(hy, dir, hPkg, roots, "HEAD") !== yarnClosure(by, dir, bPkg, roots, bRef);
-          return { c, f: c ? [YL] : [] };
-          }
-          return { c: false, f: [] };
-          }
-          function cargoDiff(f, tag) {
-          const bTxt = gitShow(tag, f);
-          if (bTxt === undefined) return [f];
-          const hWs = trackedSet.has(CT) ? readH(CT, parseToml)?.workspace?.[DP] : undefined, bWs = trackedSet.has(CT) ? readT(tag, CT, parseToml)?.workspace?.[DP] : undefined;
-          return cargoFields(readH(f, parseToml), hWs) === cargoFields(parseToml(bTxt), bWs) ? [] : [f, ...(f !== CT && trackedSet.has(CT) ? gitDiff(tag, [CT]) : [])];
-          }
-          function expandBuild(dir, hPkg) {
-          const sc = { ...(dir === "." ? {} : manifest.scripts), ...hPkg.scripts }, q = ["prebuild", "build", "postbuild"].filter((k) => typeof sc[k] === "string"), seen = new Set(), seenF = new Set(), out = [];
-          while (q.length) {
-          const k = q.shift();
-          if (seen.has(k)) continue;
-          seen.add(k);
-          const cmd = sc[k];
-          out.push(cmd);
-          for (const o of Object.keys(sc)) if (!seen.has(o) && [`run ${o}`, `run "${o}"`, `run '${o}'`, `yarn ${o}`].some((t) => { const i = cmd.indexOf(t); return i >= 0 && (!cmd[i + t.length] || /[\s"';&|)]/u.test(cmd[i + t.length])); })) q.push(o);
-          for (const f of tracked) {
-          const rel = dir !== "." && f.startsWith(`${dir}/`) ? f.slice(dir.length + 1) : f;
-          if (!seenF.has(f) && !f.endsWith(PJ) && !f.endsWith(".lock") && (cmd.includes(f) || cmd.includes(rel))) { seenF.add(f); out.push(txt(f)); }
-          }
-          }
-          return out.join("\n");
-          }
-          function shippedRoots(dir) {
-          if (rCache.has(dir)) return rCache.get(dir);
-          rCache.set(dir, []);
-          const mp = pkgPath(dir);
-          if (!fs.existsSync(mp)) return [];
-          const pkg = jRead(mp), bTxt = expandBuild(dir, pkg);
-          const names = new Set([...Object.keys(pubDeps(pkg)), ...(pkg.shippedDependencies ?? [])]), peers = new Set(Object.keys(pkg[PD] ?? {}));
-          const devs = Object.keys({ ...(dir === "." ? manifest[DD] : {}), ...pkg[DD] }).filter((n) => !peers.has(n));
-          if (devs.length) {
-          const pre = dir === "." ? "" : `${dir}/`, rels = tracked.filter((f) => dir === "." || f.startsWith(pre)).map((f) => [f, f.slice(pre.length)]);
-          const copyTxt = rels.filter(([, r]) => /^scripts?\/(?:copy-|generate|build-release)/u.test(r)).map(([f]) => txt(f)).join("\n");
-          const isGram = Boolean(pkg.scripts?.["build-wasm"]) || pubPlugins.some(([n, o]) => n === `${WB}/release-plugin` && o?.crate);
-          for (const d of devs) if (copyTxt.includes(`node_modules/${d}`) || (isGram && /(?:^|\/)tree-sitter-(?!cli$)/u.test(d))) names.add(d);
-          const appRe = /\b(?:build-ts|start)\s+app\b|\b(?:buildAppWithNotices|esbuild|vite\s+build|webpack|tsup|rollup)\b/u;
-          if (appRe.test(bTxt) || /\b(?:build-ts|rolldown)\b/u.test(bTxt)) {
-          const src = rels.filter(([, r]) => (/^(?:src|bin|lib|app|common)\/.*\.[cm]?[jt]sx?$/u.test(r) || /^index\.[cm]?[jt]sx?$/u.test(r)) && !/\.(?:test|spec|bench)\.[cm]?[jt]sx?$/u.test(r)).map(([f]) => f);
-          if (src.length) { const imp = new Set(scanImports(src)); for (const d of devs) if (imp.has(d)) names.add(d); }
-          else if (appRe.test(bTxt)) for (const d of devs) if (!isDevTool(d)) names.add(d);
-          }
-          }
-          const res = [...names].toSorted();
-          rCache.set(dir, res);
-          return res;
-          }
-          function scanImports(files) {
-          if (globalThis.Bun?.Transpiler) return scanBun(files).map(specPkg).filter(Boolean);
-          const s = bunEval(`(${scanBun})(JSON.parse(d))`, JSON.stringify(files));
-          if (s.status === 0) return JSON.parse(s.stdout).map(specPkg).filter(Boolean);
-          try { const ts = require("typescript"); return files.flatMap((f) => ts.preProcessFile(txt(f), true, true).importedFiles.map((x) => specPkg(x.fileName))).filter(Boolean); } catch { return []; }
-          }
-          function scanBun(list) {
-          const f = require("node:fs"), a = new Bun.Transpiler({ loader: "ts" }), b = new Bun.Transpiler({ loader: "tsx" });
-          return list.flatMap((p) => { const c = f.readFileSync(p, "utf8"); return (p.endsWith("x") ? b : a).scanImports(c.startsWith("#!") ? c.slice(c.indexOf("\n") + 1) : c).map((i) => i.path); });
-          }
-          function specPkg(s) {
-          if (!s || s.startsWith(".") || s.startsWith("/") || s.includes(":")) return undefined;
-          const p = s.split("/");
-          return s.startsWith("@") ? (p.length >= 2 ? `${p[0]}/${p[1]}` : undefined) : p[0];
-          }
-          function isDevTool(n) {
-          return /^(?:@types|@tsconfig|@semantic-release|@anolilab|@vitest|@jest|@playwright|@biomejs)\//u.test(n) || /^@willbooster\/(?:wb|wbfy|.*config.*)$/u.test(n) || /^(?:typescript|lefthook|husky|semantic-release|build-ts|tsup|vite|esbuild|webpack)$/u.test(n) || /(?:^|[-/])(?:eslint|oxlint|oxfmt|prettier|biome|vitest|jest|mocha|playwright|rolldown|rollup)(?:$|[-/])/u.test(n);
-          }
-          function readAt(ref, f, parse = JSON.parse) { const k = `${ref}:${f}`; if (!cache.has(k)) { const s = ref === "HEAD" ? (fs.existsSync(f) ? txt(f) : undefined) : gitShow(ref, f, true); cache.set(k, s ? parse(s) : undefined); } return cache.get(k); }
-          function readH(f, p) { return readAt("HEAD", f, p); }
-          function readT(t, f, p) { return readAt(`refs/tags/${t}`, f, p); }
-          function pkgFields(p) { return stable(["bundleDependencies", "bundledDependencies", DP, OD, PD, "peerDependenciesMeta"].map((k) => p[k])); }
-          function cargoFields(c, ws) {
-          const norm = (m) => m && typeof m === "object" ? Object.fromEntries(Object.entries(m).map(([k, v]) => {
-          if (v && typeof v === "object" && v.workspace === true) { const b = ws?.[k], { workspace: _w, ...r } = v; return [k, { ...(typeof b === "string" ? { version: b } : b), ...r }]; }
-          return [k, v];
-          })) : undefined;
-          return stable([norm(c[BD]), norm(c[DP]), Object.fromEntries(Object.entries(c.target ?? {}).map(([k, v]) => [k, [norm(v?.[BD]), norm(v?.[DP])]]))]);
-          }
-          function bunClosure(lock, wsPath, starts, ref) {
-          const ws = lock.workspaces?.[wsPath], patches = new Map();
-          if (!ws || !lock.packages) return { patches, sig: "" };
-          const parent = wsPath ? [ws.name || path.posix.basename(wsPath)] : [], memo = new Map(), act = new Set(), roots = {};
-          for (const n of starts) { const id = visit(resKey(lock, parent, n)); if (id) roots[n] = id; }
-          return { patches, sig: stable(roots) };
-          function visit(kp) {
-          if (!kp) return undefined;
-          const key = kp.join("/");
-          if (memo.has(key)) return memo.get(key);
-          const e = lock.packages[key];
-          if (!Array.isArray(e) || typeof e[0] !== "string") return undefined;
-          if (act.has(key)) return `cycle:${e[0]}`;
-          act.add(key);
-          const sep = e[0].indexOf("@", 1), res = sep > 0 ? e[0].slice(sep + 1) : "", edges = {};
-          let dig;
-          if (res.startsWith("workspace:")) {
-          const wd = res.slice(10), tw = lock.workspaces?.[wd] ?? {}, wp = wd ? [tw.name || path.posix.basename(wd)] : [];
-          for (const d of shippedRoots(wd || ".")) { const ch = visit(resKey(lock, wp, d)); if (ch) edges[d] = ch; }
-          dig = sha(["ws", wd, edges]);
-          } else {
-          const pp = lock.patchedDependencies?.[e[0]] ?? "", pb = pp ? (gitShow(ref, pp, true) ?? "") : "";
-          if (pp) patches.set(pp, pb);
-          const integ = e.slice(1).find((x) => typeof x === "string" && x.includes("-")) ?? "", lists = e.slice(1).find((x) => typeof x === "object" && x !== null) ?? {};
-          for (const d of Object.keys(pubDeps(lists)).toSorted()) { const ch = visit(resKey(lock, kp, d)); if (ch) edges[d] = ch; }
-          dig = sha([e[0], integ, pp, pb, edges]);
-          }
-          act.delete(key); memo.set(key, dig); return dig;
-          }
-          }
-          function resKey(lock, parent, n) { for (let d = parent.length; d >= 0; d--) { const c = [...parent.slice(0, d), n]; if (c.join("/") in lock.packages) return c; } }
-          function parseYarn(text) {
-          const map = new Map(), unq = (s) => { const t = s.trim(); return t.startsWith('"') && t.endsWith('"') ? JSON.parse(t) : t; };
-          const splitC = (s) => (s.match(/"[^"\\]*(?:\\.[^"\\]*)*"|[^,]+/gu) ?? []).map((x) => x.trim()).filter(Boolean);
-          if (/^__metadata:/mu.test(text)) {
-          for (const [rk, e] of Object.entries(parseYaml(text) ?? {})) {
-          if (rk === "__metadata" || !e || typeof e !== "object") continue;
-          const rec = { d: pubDeps(e), v: [e.version ?? "", e.resolution ?? "", e.checksum ?? ""] };
-          for (const sel of splitC(rk)) { map.set(sel, rec); const idx = sel.indexOf("@npm:", 1); if (idx > 0) map.set(`${sel.slice(0, idx)}@${sel.slice(idx + 5)}`, rec); }
-          }
-          return map;
-          }
-          const kvRe = /^("[^"\\]*(?:\\.[^"\\]*)*"|\S+)\s+(.*)$/u;
-          let cur, sub;
-          for (const raw of text.split(/\r?\n/u)) {
-          const t = raw.trim();
-          if (!t || t.startsWith("#")) continue;
-          const ind = raw.length - raw.trimStart().length;
-          if (ind === 0 && t.endsWith(":")) { cur = { d: {}, v: ["", "", ""] }; sub = undefined; for (const sel of splitC(t.slice(0, -1)).map(unq)) map.set(sel, cur); }
-          else if (ind === 2 && cur) {
-          if (t.endsWith(":")) { const sec = unq(t.slice(0, -1)); sub = sec === DP || sec === OD ? cur.d : undefined; }
-          else { sub = undefined; const m = kvRe.exec(t), ki = m ? ["version", "resolved", "integrity"].indexOf(unq(m[1])) : -1; if (ki >= 0) cur.v[ki] = unq(m[2]); }
-          } else if (ind >= 4 && sub) { const m = kvRe.exec(t); if (m) sub[unq(m[1])] = unq(m[2]); }
-          }
-          return map;
-          }
-          function yarnClosure(lockMap, dir, pkg, starts, ref) {
-          const specs = allDeps(pkg, dir === "." ? readAt(ref, PJ) : undefined), res = {}, vis = new Set();
-          for (const n of starts) if (n in specs) visit(n, `${specs[n]}`);
-          return stable(res);
-          function visit(n, range) {
-          const k = `${n}@${range}`;
-          if (vis.has(k)) return;
-          vis.add(k);
-          const e = lockMap.get(k) ?? lockMap.get(`${n}@npm:${range}`);
-          const wm = range.startsWith("workspace:") || `${e?.v[1]}`.includes("@workspace:") || !e ? findWsPkg(ref, n) : undefined;
-          if (wm) { const ws = allDeps(wm.pkg); for (const d of shippedRoots(wm.dir)) if (d in ws) visit(d, `${ws[d]}`); return; }
-          res[k] = e ? e.v : [range];
-          if (e) for (const [d, r] of Object.entries(e.d)) visit(d, `${r}`);
-          }
-          }
-          function findWsPkg(ref, n) {
-          const cand = wsMapAt("HEAD").get(n)?.dir;
-          if (cand) { const wp = readAt(ref, pkgPath(cand)); if (wp?.name === n) return { dir: cand, pkg: wp }; }
-          return wsMapAt(ref).get(n);
-          }
-          function wsMapAt(ref) {
-          const ck = `W:${ref}`;
-          if (!cache.has(ck)) { const m = new Map(); for (const d of [".", ...wsDirs]) { const wp = readAt(ref, pkgPath(d)); if (wp?.name) m.set(wp.name, { dir: d, pkg: wp }); } cache.set(ck, m); }
-          return cache.get(ck);
-          }
-          function parseVia(k, cmd, args, s) { if (globalThis.Bun?.[k]) return Bun[k].parse(s); const b = bunEval(`Bun.${k}.parse(d)`, s); return JSON.parse(b.status === 0 ? b.stdout : must(cmd, args, s)); }
-          function parseJsonc(s) { return parseVia("JSONC", "node", ["-e", "process.exit(1)"], s); }
-          function parseToml(s) { return parseVia("TOML", "python3", ["-c", "import json,sys,tomllib;sys.stdout.write(json.dumps(tomllib.load(sys.stdin.buffer)))"], s); }
-          function parseYaml(s) { return parseVia("YAML", "ruby", ["-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.safe_load(STDIN.read, aliases: true))"], s); }
-          function gitShow(r0, fp, full = false) {
-          const ref = full ? r0 : `refs/tags/${r0}`, res = run("git", ["show", `${ref}:${fp}`]);
-          if (res.error) throw res.error;
-          if (res.status === 0) return res.stdout;
-          const ex = run("git", ["cat-file", "-e", `${ref}:${fp}`]);
-          if (ex.error || ex.status === 0) throw new Error(res.stderr || `Failed reading ${ref}:${fp}`);
-          }
-          function gitDiff(tag, paths = []) { return must("git", ["diff", "--name-only", `refs/tags/${tag}`, "HEAD", ...(paths.length ? ["--", ...paths] : [])]).split("\n").filter(Boolean); }
-          function sha(v) { return crypto.createHash("sha256").update(stable(v)).digest("hex"); }
-          function stable(v) { return JSON.stringify(v, (_, x) => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : x)); }
-          EOF
-        env:
-          FORCE_ALL: ${{ github.ref == 'refs/heads/release' || (github.event_name == 'workflow_dispatch' && github.actor != 'github-actions[bot]') }}
-          TRIGGER_DEPLOY_WORKFLOW: ${{ inputs.trigger_deploy_workflow }}
+        uses: WillBooster/reusable-workflows/.github/actions/configure-release-rules@main
+        with:
+          force-all: ${{ github.ref == 'refs/heads/release' || (github.event_name == 'workflow_dispatch' && github.actor != 'github-actions[bot]') }}
+          runner: ${{ steps.env-info.outputs.runner }}
+          trigger-deploy-workflow: ${{ inputs.trigger_deploy_workflow }}
       - if: ${{ steps.stale-check.outputs.stale != 'true' }}
         name: Release
         id: release
         run: |
-          if node -e 'const s = JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).scripts; process.exit(typeof s?.release === "string" ? 0 : 1)'; then
+          node -e 'const fs = require("node:fs"); if (!fs.existsSync("package.json")) process.exit(1); let s; try { s = JSON.parse(fs.readFileSync("package.json", "utf8").replace(/^\uFEFF/, "")).scripts; } catch (e) { console.error(`::error::Cannot parse package.json: ${e.message}`); process.exit(2); } process.exit(typeof s?.release === "string" ? 0 : 1)' && rc=0 || rc=$?
+          if [[ $rc -eq 0 ]]; then
             ${{ steps.env-info.outputs.runner }} run release
-          else
+          elif [[ $rc -eq 1 ]]; then
             # Because the latest semantic-release doesn't work on Bun
             node node_modules/semantic-release/bin/semantic-release.js
+          else
+            exit $rc
           fi
         env:
           # The consumer release script loads env vars through wb/fnox (step-scoped; see the
