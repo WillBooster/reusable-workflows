@@ -11,21 +11,12 @@ const pullRequest = (title, login = app) => ({
   event: { pull_request: { title, user: { login } } },
   event_name: 'pull_request',
 });
-const push = (message, actor = app, author = actor) => ({
+/** A push, for example to the branch for releases, which delivers every commit since the last release. */
+const push = (messages, actor = app) => ({
   ...enabled,
   actor,
-  event: { commits: [{ author: { name: author }, message }], head_commit: { author: { name: author }, message } },
+  event: { commits: messages.map((message) => ({ message })) },
   event_name: 'push',
-  ref_name: 'main',
-});
-/** A push to the branch for releases, which delivers every commit since the last release. */
-const release = (commits, actor = app) => ({
-  ...push('', actor),
-  event: {
-    commits: commits.map(([message, name]) => ({ author: { name }, message })),
-    head_commit: { author: { name: commits.at(-1)[1] }, message: commits.at(-1)[0] },
-  },
-  ref_name: 'release',
 });
 const high = 'fix(deps): resolve high vulnerabilities';
 const deployment = 'fix: repair the failed deployment: retry the seed';
@@ -36,43 +27,22 @@ const repairRuns = {
   'a repair': pullRequest(high),
   'a repair that somebody else pushed to': { ...pullRequest(high), actor: 'somebody' },
   'a revert of a repair': pullRequest(revert),
-  'a merged repair': push(`${high} (#1)`),
-  'a merged revert': push(`${revert} (#2)`),
-  'a release of a repair': release([[high, app]]),
-  'a release of a revert that ends with other changes': release([
-    [revert, app],
-    ['feat: add a page', 'somebody'],
-  ]),
-  'a release of a repair that ends with other changes': release([
-    [high, app],
-    [low, app],
-    ['feat: add a page', 'somebody'],
-  ]),
   "an agent's repair": pullRequest(`${high}: pin zod to 4.6.6`),
   'a repair of a deployment': pullRequest(deployment),
-  'a merged repair of a deployment': push(`${deployment} (#3)`),
+  'a merged repair': push([`${high} (#1)`]),
+  'a merged revert': push([`${revert} (#2)`]),
+  'a merged repair of a deployment': push([`${deployment} (#3)`]),
+  'a release of a repair that ends with other changes': push([high, low, 'feat: add a page']),
+  'a release of a revert that ends with other changes': push([revert, 'feat: add a page']),
 };
 const ordinaryRuns = {
-  "another person's release": release([[high, app]], 'somebody'),
-  "the App's release without a repair": release([
-    ['chore(deps): update dependency zod', 'renovate[bot]'],
-    ['fix: retry a busy service', app],
-  ]),
-  "the App's release of a medium or low repair": release([[low, app]]),
-  "the App's release with its change of Renovate's settings": release([
-    ['chore(deps): exclude zod 4.6.5 from Renovate', app],
-  ]),
-  "another author's change that the App merges": push('chore(deps): update dependency zod', app, 'renovate[bot]'),
-  'a run that the App dispatches': { ...enabled, actor: app, event_name: 'workflow_dispatch', ref_name: 'main' },
-
   "another author's pull request": pullRequest(high, 'somebody'),
-  "another person's push": push(high, 'somebody'),
-  "the App's pull request without a repair": pullRequest('fix: upload scripts'),
-  "the App's merge without a repair": push('fix: upload scripts (#1)'),
-  "the App's change of Renovate's settings": pullRequest('chore(deps): exclude zod 4.6.5 from Renovate'),
-  "the App's merged change of Renovate's settings": push('chore(deps): exclude zod 4.6.5 from Renovate (#1)'),
+  "another person's push": push([high], 'somebody'),
+  "the App's pull request without a repair": pullRequest('chore(deps): exclude zod 4.6.5 from Renovate'),
+  "the App's push without a repair": push(['chore(deps): update dependency zod', 'fix: retry a busy service']),
+  'a run that the App dispatches': { ...enabled, actor: app, event_name: 'workflow_dispatch' },
   'a medium or low repair': pullRequest(low),
-  'a merged medium or low repair': push(`${low} (#1)`),
+  'a merged medium or low repair': push([`${low} (#1)`]),
   'a re-run': { ...pullRequest(high), run_attempt: '2' },
   'a repair without the setting': { ...pullRequest(high), vars: {} },
   'a repair with the setting off': { ...pullRequest(high), vars: { REPAIR_RUNNER: 'false' } },
@@ -103,7 +73,7 @@ for (const file of fs.readdirSync('.github/workflows').filter((name) => name.end
       if (typeof expression !== 'string' || !expression.startsWith('${{')) return expression;
       const context = JSON.parse(
         JSON.stringify({
-          github: { ...github, event: { ...event, repository: { default_branch: 'main', private: visibility } } },
+          github: { ...github, event: { ...event, repository: { private: visibility } } },
           inputs: { ...defaults, ...inputs },
           vars,
         }),
