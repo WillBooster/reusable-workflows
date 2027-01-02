@@ -469,45 +469,363 @@ jobs:
         env:
           FILE_CONTENT_1: ${{ secrets.FILE_CONTENT_1 }}
           FILE_PATH_1: ${{ inputs.file_path_1 }}
-      # A push to `release` and a manual run each ask for a release of everything unreleased, which may be only
-      # commits (e.g. `chore(deps):` security updates) that a push to the default branch must not release. A run that a
-      # release itself dispatches to continue after a pending one is no such request.
-      - if: ${{ steps.stale-check.outputs.stale != 'true' && (github.ref == 'refs/heads/release' || (github.event_name == 'workflow_dispatch' && github.actor != 'github-actions[bot]')) }}
-        name: Make every unreleased commit release at least a patch
+      # A push to `release` and a manual run each ask for a release of everything unreleased; a run that a release
+      # itself dispatches to continue after a pending one is no such request. On a push to the default branch,
+      # `chore(deps*)` and `build(deps*)` commits also release a patch when the caller deploys a service or when the
+      # shipped or bundled dependencies of a published package changed since its last release tag.
+      - if: ${{ steps.stale-check.outputs.stale != 'true' && (github.ref == 'refs/heads/release' || (github.event_name == 'workflow_dispatch' && github.actor != 'github-actions[bot]') || (github.event_name == 'push' && github.event.repository.default_branch && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))) }}
+        id: release-rules
+        name: Make unreleased commits or runtime dependency updates release at least a patch
         # semantic-release takes the highest release type of all analyzers, so the added one never lowers what the
         # caller's rules decide. It comes first, with rules for every release type, because a package's own release
         # configuration may take over only the first analyzer.
         run: |
-          node --input-type=commonjs -e '
-            const fs = require("node:fs");
-            // The tool passes only the commits in the directory of a package to its analyzer. This also releases each
-            // package whose root lockfile changed since its last release, as what it bundles may have changed.
-            const manifest = JSON.parse(fs.readFileSync("package.json", "utf8"));
-            if ({ ...manifest.dependencies, ...manifest.devDependencies }["@anolilab/multi-semantic-release"]) {
+          ${{ steps.env-info.outputs.runner == 'bun' && 'bun' || 'node' }} - <<'EOF'
+          const { execFileSync, spawnSync } = require("node:child_process");
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const vm = require("node:vm");
+
+          if (!fs.existsSync("package.json")) process.exit();
+          const forceAll = process.env.FORCE_ALL === "true";
+          const manifest = JSON.parse(fs.readFileSync("package.json", "utf8"));
+          const hasManifestRelease = Boolean(manifest.release);
+          const releasercPath = ".releaserc.json";
+          const releaseConfig =
+            manifest.release ?? (fs.existsSync(releasercPath) ? JSON.parse(fs.readFileSync(releasercPath, "utf8")) : {});
+          const usesMultiRelease = Boolean(
+            { ...manifest.dependencies, ...manifest.devDependencies }["@anolilab/multi-semantic-release"],
+          );
+          const settings = manifest["multi-release"];
+          const externalMultiConfig =
+            usesMultiRelease &&
+            !settings &&
+            fs.readdirSync(".").find((name) => /^(\.multi-releaserc|multi-release\.config\.)/u.test(name));
+
+          if (forceAll) {
+            if (usesMultiRelease) {
               // The tool reads only the first settings it finds, so adding some here would disable those in a file.
-              const settings = manifest["multi-release"];
-              const file = !settings && fs.readdirSync(".").find((name) => /^(\.multi-releaserc|multi-release\.config\.)/.test(name));
-              if (file) {
-                console.log(`::warning::Move the settings in ${file} to "multi-release" in package.json to release packages for a changed bun.lock.`);
+              if (externalMultiConfig) {
+                console.log(
+                  `::warning::Move the settings in ${externalMultiConfig} to "multi-release" in package.json to release packages for a changed bun.lock.`,
+                );
               } else {
-                const files = [...(settings?.rootFiles?.files ?? []), "bun.lock"];
+                const files = [...new Set([...(settings?.rootFiles?.files ?? []), "bun.lock"])];
                 manifest["multi-release"] = { ...settings, rootFiles: { ...settings?.rootFiles, files } };
                 fs.writeFileSync("package.json", JSON.stringify(manifest, undefined, 2));
               }
             }
-            const path = ".releaserc.json";
-            const config = fs.existsSync(path) ? JSON.parse(fs.readFileSync(path, "utf8")) : {};
+            prependAnalyzer([
+              { breaking: true, release: "major" },
+              { type: "feat", release: "minor" },
+              { release: "patch" },
+            ]);
+            process.exit();
+          }
+
+          const configuredPlugins = (releaseConfig.plugins ?? ["@semantic-release/npm"]).map((plugin) => [plugin].flat());
+          const packagePublishPlugins = configuredPlugins.filter(
+            ([name, opts]) =>
+              (name === "@semantic-release/npm" && opts?.npmPublish !== false) ||
+              name === "@willbooster/wb" ||
+              name === "@willbooster/wb/release-plugin",
+          );
+          const deploysViaExec = configuredPlugins.some(
+            ([name, opts]) =>
+              name === "@semantic-release/exec" &&
+              (Boolean(opts?.publishCmd) || /\bdeploy\b/u.test(opts?.prepareCmd ?? "")),
+          );
+          const deploysService =
+            Boolean(process.env.TRIGGER_DEPLOY_WORKFLOW) || packagePublishPlugins.length === 0 || deploysViaExec;
+          const mergedTags = execFileSync("git", ["tag", "--merged", "HEAD"], { encoding: "utf8" })
+            .split("\n")
+            .filter(Boolean);
+          const headBunLock =
+            fs.existsSync("bun.lock") && globalThis.Bun?.JSONC
+              ? globalThis.Bun.JSONC.parse(fs.readFileSync("bun.lock", "utf8"))
+              : undefined;
+          const baseBunLocks = new Map();
+
+          if (usesMultiRelease) {
+            const workspaceDirs = headBunLock
+              ? Object.keys(headBunLock.workspaces ?? {}).filter(
+                  (dir) => dir !== "" && fs.existsSync(`${dir}/package.json`),
+                )
+              : (Array.isArray(manifest.workspaces) ? manifest.workspaces : (manifest.workspaces?.packages ?? []))
+                  .flatMap((pattern) => fs.globSync(`${pattern}/package.json`))
+                  .map((file) => path.posix.normalize(path.dirname(file)).replaceAll("\\", "/"));
+            const ignorePrivate = settings?.ignorePrivate ?? true;
+            const allowedPackages = settings?.rootFiles?.packages;
+            const callerRootFiles = settings?.rootFiles?.files ?? [];
+            const depAffected = [];
+            const callerAffected = [];
+            for (const dir of workspaceDirs) {
+              const manifestPath = `${dir}/package.json`;
+              const pkg = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+              if ((ignorePrivate && pkg.private) || !pkg.name) continue;
+              const rawTagFormat = settings?.tagFormat ?? "${name}@${version}";
+              const tagTemplate = rawTagFormat.includes("${")
+                ? vm.runInNewContext(`\`${rawTagFormat.replaceAll("\\", "\\\\").replaceAll("`", "\\`")}\``, {
+                    name: pkg.name,
+                    version: "${version}",
+                  })
+                : rawTagFormat;
+              const lastTag = findLastTag(tagTemplate);
+              if (allowedPackages?.length && !allowedPackages.includes(pkg.name)) continue;
+              if (lastTag && callerRootFiles.length > 0 && gitDiffChanged(lastTag, callerRootFiles)) {
+                callerAffected.push(pkg.name);
+              }
+              if (!hasUnreleasedDepCommit(lastTag)) continue;
+              if (deploysService || (lastTag && packageHasShippedDepChanges(dir, lastTag))) {
+                depAffected.push({ manifestPath, name: pkg.name });
+              }
+            }
+            if (depAffected.length > 0) {
+              if (externalMultiConfig) {
+                console.log(
+                  `::warning::Move the settings in ${externalMultiConfig} to "multi-release" in package.json to release packages for a changed bun.lock.`,
+                );
+              } else {
+                const rootLocks = ["bun.lock", "yarn.lock", "package-lock.json", "pnpm-lock.yaml"].filter((file) =>
+                  fs.existsSync(file),
+                );
+                const files = [
+                  ...new Set([...callerRootFiles, ...rootLocks, ...depAffected.map((pkg) => pkg.manifestPath)]),
+                ];
+                const packages = [...new Set([...depAffected.map((pkg) => pkg.name), ...callerAffected])];
+                manifest["multi-release"] = { ...settings, rootFiles: { ...settings?.rootFiles, files, packages } };
+                fs.writeFileSync("package.json", JSON.stringify(manifest, undefined, 2));
+              }
+            }
+            process.exit();
+          }
+
+          const lastTag = findLastTag(releaseConfig.tagFormat ?? "v${version}");
+          if (!hasUnreleasedDepCommit(lastTag)) process.exit();
+          const pkgDirs = [
+            ...new Set(
+              packagePublishPlugins.map(([, opts]) => {
+                const dir = opts?.pkgRoot ? path.posix.normalize(opts.pkgRoot).replace(/\/+$/u, "") || "." : ".";
+                return fs.existsSync(`${dir}/package.json`) ? dir : ".";
+              }),
+            ),
+          ];
+          const shouldRelease =
+            deploysService || (Boolean(lastTag) && pkgDirs.some((dir) => packageHasShippedDepChanges(dir, lastTag)));
+          if (shouldRelease) {
+            prependAnalyzer([
+              { breaking: true, release: "major" },
+              { type: "chore", scope: "deps", release: "patch" },
+              { type: "chore", scope: "deps-*", release: "patch" },
+              { type: "build", scope: "deps", release: "patch" },
+              { type: "build", scope: "deps-*", release: "patch" },
+            ]);
+          }
+
+          function prependAnalyzer(releaseRules) {
             const analyzer = "@semantic-release/commit-analyzer";
-            const options = config.plugins?.map((plugin) => [plugin].flat()).find(([name]) => name === analyzer)?.[1];
+            const targetName = hasManifestRelease ? "package.json" : releasercPath;
+            const options = releaseConfig.plugins?.map((plugin) => [plugin].flat()).find(([name]) => name === analyzer)?.[1];
             // Without either, the analyzer does not see the breaking change in a header such as "feat!: x".
             if (options?.preset !== "conventionalcommits" && !options?.parserOpts?.breakingHeaderPattern) {
-              console.log(`::warning::No analyzer options in ${path} say how to parse breaking headers, so the commits of this release follow only the rules of the repository.`);
-              process.exit();
+              console.log(
+                `::warning::No analyzer options in ${targetName} say how to parse breaking headers, so the commits of this release follow only the rules of the repository.`,
+              );
+              return;
             }
-            const releaseRules = [{ breaking: true, release: "major" }, { type: "feat", release: "minor" }, { release: "patch" }];
-            config.plugins = [[analyzer, { ...options, releaseRules }], ...config.plugins];
-            fs.writeFileSync(path, JSON.stringify(config, undefined, 2));
-          '
+            releaseConfig.plugins = [[analyzer, { ...options, releaseRules }], ...releaseConfig.plugins];
+            if (hasManifestRelease) {
+              manifest.release = releaseConfig;
+              fs.writeFileSync("package.json", JSON.stringify(manifest, undefined, 2));
+            } else {
+              fs.writeFileSync(releasercPath, JSON.stringify(releaseConfig, undefined, 2));
+            }
+          }
+
+          function findLastTag(tagTemplate) {
+            const escaped = tagTemplate
+              .replaceAll(/[.*+?^${}()|[\]\\]/gu, "\\$&")
+              .replace("\\$\\{version\\}", "(\\d+)\\.(\\d+)\\.(\\d+)");
+            const pattern = new RegExp(`^${escaped}$`, "u");
+            let best;
+            for (const tag of mergedTags) {
+              const match = pattern.exec(tag);
+              if (!match) continue;
+              const version = [Number(match[1]), Number(match[2]), Number(match[3])];
+              if (
+                !best ||
+                version[0] > best.version[0] ||
+                (version[0] === best.version[0] && version[1] > best.version[1]) ||
+                (version[0] === best.version[0] && version[1] === best.version[1] && version[2] > best.version[2])
+              ) {
+                best = { tag, version };
+              }
+            }
+            return best?.tag;
+          }
+
+          function hasUnreleasedDepCommit(tag) {
+            const range = tag ? `refs/tags/${tag}..HEAD` : "HEAD";
+            const subjects = execFileSync("git", ["log", "--format=%s", "--end-of-options", range], {
+              encoding: "utf8",
+            });
+            return /^(?:chore|build)\(deps(?:-.*)?\)!?: /mu.test(subjects);
+          }
+
+          function packageHasShippedDepChanges(pkgDir, tag) {
+            const manifestGitPath = pkgDir === "." ? "package.json" : `${pkgDir}/package.json`;
+            const baseManifestText = gitShow(tag, manifestGitPath);
+            if (baseManifestText === undefined) return true;
+            const headPkg = JSON.parse(fs.readFileSync(manifestGitPath, "utf8"));
+            const basePkg = JSON.parse(baseManifestText);
+            if (manifestShippedFields(headPkg) !== manifestShippedFields(basePkg)) return true;
+
+            const cargoGitPath = pkgDir === "." ? "Cargo.toml" : `${pkgDir}/Cargo.toml`;
+            if (fs.existsSync(cargoGitPath) && globalThis.Bun?.TOML) {
+              const baseCargoText = gitShow(tag, cargoGitPath);
+              if (baseCargoText === undefined) return true;
+              const headCargo = globalThis.Bun.TOML.parse(fs.readFileSync(cargoGitPath, "utf8"));
+              const baseCargo = globalThis.Bun.TOML.parse(baseCargoText);
+              if (cargoShippedFields(headCargo) !== cargoShippedFields(baseCargo)) return true;
+            }
+
+            const buildScript = headPkg.scripts?.build ?? (pkgDir === "." ? manifest.scripts?.build : "") ?? "";
+            if (/\bcargo\b/u.test(buildScript) && gitDiffChanged(tag, ["Cargo.lock", "**/Cargo.lock"])) return true;
+            if (
+              /\b(?:uv|poetry)\b/u.test(buildScript) &&
+              gitDiffChanged(tag, ["uv.lock", "**/uv.lock", "poetry.lock", "**/poetry.lock"])
+            ) {
+              return true;
+            }
+
+            const isBundled =
+              /\b(?:build-ts|start)\s+app\b|\bbuildAppWithNotices\b|\b(?:esbuild|vite\s+build|webpack|tsup|rollup)\b/u.test(
+                buildScript,
+              );
+            const runtimeRoots = Object.keys({ ...headPkg.dependencies, ...headPkg.optionalDependencies });
+            const shippedRoots = isBundled
+              ? [
+                  ...new Set([
+                    ...runtimeRoots,
+                    ...Object.keys({ ...(pkgDir === "." ? manifest.devDependencies : {}), ...headPkg.devDependencies }),
+                  ]),
+                ]
+              : runtimeRoots;
+            if (shippedRoots.length === 0) return false;
+
+            if (headBunLock) {
+              let baseLock = baseBunLocks.get(tag);
+              if (baseLock === undefined) {
+                const text = gitShow(tag, "bun.lock");
+                baseLock = text ? globalThis.Bun.JSONC.parse(text) : null;
+                baseBunLocks.set(tag, baseLock);
+              }
+              if (!baseLock) return true;
+              const wsKey = pkgDir === "." ? "" : pkgDir;
+              return bunLockClosure(headBunLock, wsKey, isBundled, "HEAD") !== bunLockClosure(baseLock, wsKey, isBundled, `refs/tags/${tag}`);
+            }
+            return gitDiffChanged(tag, ["yarn.lock", "package-lock.json", "pnpm-lock.yaml"]);
+          }
+
+          function manifestShippedFields(pkg) {
+            return stableStringify({
+              bundleDependencies: pkg.bundleDependencies,
+              bundledDependencies: pkg.bundledDependencies,
+              dependencies: pkg.dependencies,
+              optionalDependencies: pkg.optionalDependencies,
+              peerDependencies: pkg.peerDependencies,
+              peerDependenciesMeta: pkg.peerDependenciesMeta,
+            });
+          }
+
+          function cargoShippedFields(cargo) {
+            const targets = Object.fromEntries(
+              Object.entries(cargo.target ?? {}).map(([key, value]) => [
+                key,
+                { "build-dependencies": value?.["build-dependencies"], dependencies: value?.dependencies },
+              ]),
+            );
+            return stableStringify({
+              "build-dependencies": cargo["build-dependencies"],
+              dependencies: cargo.dependencies,
+              target: targets,
+            });
+          }
+
+          function bunLockClosure(lockfile, workspacePath, includeDev, gitRef) {
+            const workspace = lockfile.workspaces?.[workspacePath];
+            if (!workspace || !lockfile.packages) return "";
+            const parentPath = workspacePath === "" ? [] : [workspace.name].filter(Boolean);
+            const resolved = {};
+            const visited = new Set();
+            const roots = Object.keys({
+              ...workspace.dependencies,
+              ...workspace.optionalDependencies,
+              ...(includeDev ? workspace.devDependencies : {}),
+            });
+            for (const name of roots) visit(resolveKeyPath(lockfile, parentPath, name));
+            return stableStringify(resolved);
+
+            function visit(keyPath) {
+              if (!keyPath) return;
+              const key = keyPath.join("/");
+              if (visited.has(key)) return;
+              visited.add(key);
+              const entry = lockfile.packages[key];
+              if (!Array.isArray(entry) || typeof entry[0] !== "string") return;
+              const separator = entry[0].indexOf("@", 1);
+              const resolution = separator > 0 ? entry[0].slice(separator + 1) : "";
+              if (resolution.startsWith("workspace:")) {
+                const targetWs = lockfile.workspaces?.[resolution.slice("workspace:".length)] ?? {};
+                for (const dep of Object.keys({ ...targetWs.dependencies, ...targetWs.optionalDependencies })) {
+                  visit(resolveKeyPath(lockfile, keyPath, dep));
+                }
+                return;
+              }
+              const patchPath = lockfile.patchedDependencies?.[entry[0]] ?? "";
+              const patchBlob = patchPath ? (gitShow(gitRef, patchPath, true) ?? "") : "";
+              const integrity = entry.slice(1).find((item) => typeof item === "string" && item.includes("-")) ?? "";
+              resolved[key] = [entry[0], integrity, patchPath, patchBlob];
+              const lists = entry.slice(1).find((item) => typeof item === "object" && item !== null) ?? {};
+              for (const dep of Object.keys({ ...lists.dependencies, ...lists.optionalDependencies })) {
+                visit(resolveKeyPath(lockfile, keyPath, dep));
+              }
+            }
+          }
+
+          function resolveKeyPath(lockfile, parentPath, name) {
+            for (let depth = parentPath.length; depth >= 0; depth--) {
+              const candidate = [...parentPath.slice(0, depth), name];
+              if (candidate.join("/") in lockfile.packages) return candidate;
+            }
+          }
+
+          function gitShow(tagOrRef, filePath, isFullRef = false) {
+            const ref = isFullRef ? tagOrRef : `refs/tags/${tagOrRef}`;
+            const result = spawnSync("git", ["show", `${ref}:${filePath}`], { encoding: "utf8" });
+            return result.status === 0 ? result.stdout : undefined;
+          }
+
+          function gitDiffChanged(tag, paths) {
+            const result = spawnSync("git", ["diff", "--quiet", `refs/tags/${tag}`, "HEAD", "--", ...paths]);
+            return result.status !== 0;
+          }
+
+          function stableStringify(value) {
+            if (Array.isArray(value)) return `[${value.map((item) => stableStringify(item ?? null)).join(",")}]`;
+            if (value && typeof value === "object") {
+              const entries = Object.entries(value)
+                .filter(([, child]) => child !== undefined)
+                .toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+                .map(([key, child]) => `${JSON.stringify(key)}:${stableStringify(child)}`);
+              return `{${entries.join(",")}}`;
+            }
+            return JSON.stringify(value);
+          }
+          EOF
+        env:
+          FORCE_ALL: ${{ github.ref == 'refs/heads/release' || (github.event_name == 'workflow_dispatch' && github.actor != 'github-actions[bot]') }}
+          TRIGGER_DEPLOY_WORKFLOW: ${{ inputs.trigger_deploy_workflow }}
       - if: ${{ steps.stale-check.outputs.stale != 'true' }}
         name: Release
         id: release

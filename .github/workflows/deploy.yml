@@ -62,9 +62,9 @@ on:
         required: false
         type: string
       working_directory:
-        # Deploy target directory (e.g. packages/server for a monorepo Worker). The "common/ci-setup",
-        # "deploy/ci-setup" and "deploy/image" hooks are looked up here first and in the repository root as a
-        # fallback, and the deploy command runs here. Dependencies are still installed in the root.
+        # Deploy target directory (e.g. packages/server for a monorepo Worker). The "common/ci-setup" and
+        # "deploy/ci-setup" hooks are looked up here first and in the repository root as a fallback, and the
+        # deploy command runs here. Dependencies are still installed in the root.
         default: .
         required: false
         type: string
@@ -465,8 +465,6 @@ jobs:
             : # The retry action runs this via `bash -c` without -e, so without this a failing
             : # deploy/ci-setup or cd would fall through and deploy anyway, reporting success.
             set -euo pipefail
-            : # A later attempt must not keep what a failed one reported.
-            echo "system_packages=" >> "$GITHUB_OUTPUT"
             : # GCP_SA_KEY_JSON may be used in deploy/ci-setup
             bash "$RUNNER_TEMP/run-ci-setup.sh" deploy/ci-setup
             cd "$WORKING_DIRECTORY"
@@ -601,83 +599,6 @@ jobs:
       - if: ${{ always() && env.HAS_REGISTRY_TOKEN == 'true' }}
         name: Clean up the generated registry configs
         uses: WillBooster/reusable-workflows/.github/actions/cleanup-registry-configs@main
-      # The "deploy/image" hook writes the ID of the deployed image to $IMAGE_ID_FILE, and builds the image again if the
-      # platform built it. The deployment has already succeeded, so a missing list must not fail or delay its
-      # notification, and what it shipped is live even if the health check fails.
-      - if: ${{ !cancelled() && steps.deploy.outcome == 'success' && inputs.environment == 'production' }}
-        id: image-packages
-        name: List the packages of the deployed image
-        continue-on-error: true
-        timeout-minutes: 30
-        run: |
-          set -euo pipefail
-          : # One run can deploy several packages, and the names of their artifacts must differ.
-          work_dir="$(mktemp -d "$RUNNER_TEMP/image-packages-XXXXXXXX")"
-          export IMAGE_ID_FILE="$work_dir/image-id"
-          trap 'echo "::warning::The package list of the deployed image could not be made."' ERR
-          bash "$RUNNER_TEMP/run-ci-setup.sh" deploy/image
-          if [[ ! -s "$IMAGE_ID_FILE" ]]; then exit 0; fi
-          name="$(basename "$work_dir")"
-          : # An image that was built a second time has the packages of the deployed one only if both builds report the
-          : # same hash (see README.md).
-          if [[ -n "$DEPLOYED_SYSTEM_PACKAGES" ]]; then
-            rebuilt_packages="$(docker run --rm --network none --entrypoint cat "$(cat "$IMAGE_ID_FILE")" \
-              /etc/system-packages.sha256 || true)"
-            if [[ "$rebuilt_packages" == "$DEPLOYED_SYSTEM_PACKAGES" ]]; then
-              name="$name-compared"
-            else
-              echo "::warning::The image that was built again is not proven to have the system packages of the deployed one."
-            fi
-          fi
-          : # Volumes, because Docker on a Mac runs in a virtual machine that does not see the folders of the runner: it
-          : # mounts an empty one instead and reports no error.
-          image_volume="$(docker volume create)"
-          scan_volume="$(docker volume create)"
-          : # The runner follows commands in the output of a step, such as one that sets the file to upload, and the scanner
-          : # could print one or put it into a file name. So the rest is printed without the characters of a command.
-          exec 3>&1 > "$work_dir/log" 2>&1
-          trap 'echo "::warning::The package list of the deployed image could not be made." >&3' ERR
-          trap 'docker volume rm --force "$image_volume" "$scan_volume" || true; tr "#:" "  " < "$work_dir/log" >&3' EXIT
-          : # A new volume belongs to root, so the scanner runs as root, but without any of its privileges.
-          sandbox=(docker run --rm --interactive --read-only --cap-drop ALL --security-opt no-new-privileges
-            --user 0:0 --env TMPDIR=/scan)
-          options=(--cache-dir /scan/cache --disable-telemetry --skip-version-check)
-          docker save "$(cat "$IMAGE_ID_FILE")" |
-            "${sandbox[@]}" --network none --volume "$image_volume:/image" --entrypoint sh "$SCANNER_IMAGE" \
-              -c 'cat > /image/image.tar'
-          : # The scanner gets only the image: no network, no secrets and no Docker socket. The list comes from its output,
-          : # because a file that the scanner creates could be a link to a file of the runner, which the upload would follow.
-          scan() {
-            "${sandbox[@]}" --network none --volume "$scan_volume:/scan" --volume "$image_volume:/image:ro" \
-              "$SCANNER_IMAGE" image "${options[@]}" --input /image/image.tar --format cyclonedx --skip-db-update \
-              --skip-java-db-update --offline-scan < /dev/null > "$work_dir/image-packages.cdx.json"
-          }
-          : # Only an image with JAR files needs the large database that names them, and the scan fails without it.
-          if ! scan; then
-            : # The download has a network, so it must not find what the scan took from the image.
-            docker volume rm "$scan_volume"
-            scan_volume="$(docker volume create)"
-            "${sandbox[@]}" --volume "$scan_volume:/scan" "$SCANNER_IMAGE" image "${options[@]}" --download-java-db-only \
-              --java-db-repository ghcr.io/aquasecurity/trivy-java-db:1 < /dev/null
-            scan
-          fi
-          {
-            echo "file=$work_dir/image-packages.cdx.json"
-            echo "name=$name"
-          } >> "$GITHUB_OUTPUT"
-        env:
-          DEPLOYED_SYSTEM_PACKAGES: ${{ steps.deploy.outputs.system_packages }}
-          # v0.77.0. Older releases were compromised once (GHSA-69fq-xp46-6x23), so never refer to a tag.
-          SCANNER_IMAGE: ghcr.io/aquasecurity/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
-      - if: ${{ !cancelled() && steps.image-packages.outputs.file }}
-        name: Keep the package list of the deployed image
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ steps.image-packages.outputs.name }}
-          path: ${{ steps.image-packages.outputs.file }}
-          if-no-files-found: error
-          retention-days: 90
       - if: ${{ always() }}
         name: Clean up pyc files and docker
         run: |
