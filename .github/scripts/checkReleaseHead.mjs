@@ -10,6 +10,16 @@ const { steps } = workflow.jobs.release;
 const moveStep = steps.find((step) => step.name === 'Move to the current branch head');
 const staleCheck = steps.find((step) => step.id === 'stale-check');
 const branch = 'refs/heads/main';
+const isolatedEnv = {
+  ...process.env,
+  GIT_AUTHOR_EMAIL: 'check@example.com',
+  GIT_AUTHOR_NAME: 'check',
+  GIT_COMMITTER_EMAIL: 'check@example.com',
+  GIT_COMMITTER_NAME: 'check',
+  GIT_CONFIG_COUNT: '0',
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_CONFIG_NOSYSTEM: '1',
+};
 
 assert.equal(movesToHead({}), true);
 assert.equal(movesToHead({ isPrivate: false }), false);
@@ -49,16 +59,7 @@ async function checkRelease({ attempt = '1', whileWaiting, duringBuild, expected
     const origin = path.join(cwd, 'origin');
     const clone = path.join(cwd, 'clone');
     const git = (directory, ...args) => {
-      const settings = [
-        'user.name=check',
-        'user.email=check@example.com',
-        'commit.gpgSign=false',
-        'core.hooksPath=/dev/null',
-      ];
-      const result = spawnSync('git', [...settings.flatMap((setting) => ['-c', setting]), ...args], {
-        cwd: directory,
-        encoding: 'utf8',
-      });
+      const result = spawnSync('git', args, { cwd: directory, encoding: 'utf8', env: isolatedEnv });
       assert.equal(result.status, 0, result.stderr);
       return result.stdout.trim();
     };
@@ -83,7 +84,7 @@ async function checkRelease({ attempt = '1', whileWaiting, duringBuild, expected
         cwd: clone,
         encoding: 'utf8',
         env: {
-          ...process.env,
+          ...isolatedEnv,
           GITHUB_ENV: environmentFile,
           GITHUB_OUTPUT: outputFile,
           GITHUB_REF: branch,
