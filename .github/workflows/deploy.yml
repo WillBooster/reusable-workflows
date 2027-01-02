@@ -522,6 +522,7 @@ jobs:
           const DEFAULT_POLL_TIMEOUT_MS = 300_000;
           const DEFAULT_RETRY_DELAY_MS = 5_000;
           const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
+          const MAX_REDIRECTS = 5;
           const COMMIT_HASH_PATTERN = /^(?:.*-g)?(?<hash>[0-9a-fA-F]{7,40})$/u;
           const GATEWAY_RESTART_STATUSES = new Set([502, 503, 504]);
 
@@ -570,15 +571,19 @@ jobs:
           function resolveConfig(env) {
             const serverUrl = (env.SERVER_URL ?? '').trim();
             if (!serverUrl) return { kind: 'error', message: 'server_url is required' };
-            const baseUrl = normalizeBaseUrl(serverUrl);
-            if (!baseUrl) return { kind: 'error', message: 'server_url must be a valid http or https URL' };
+            const normalized = normalizeBaseUrl(serverUrl);
+            if (!normalized) return { kind: 'error', message: 'server_url must be a valid http or https URL' };
             const healthCheckPath = (env.HEALTH_CHECK_PATH ?? '').trim();
             const candidatePaths = healthCheckPath ? [healthCheckPath] : DEFAULT_CANDIDATE_PATHS;
             return {
               kind: 'ok',
               config: {
-                candidateUrls: candidatePaths.map((candidatePath) => `${baseUrl}/${candidatePath.replace(/^\/+/u, '')}`),
+                baseOrigin: normalized.origin,
+                candidateUrls: candidatePaths.map(
+                  (candidatePath) => `${normalized.baseUrl}/${candidatePath.replace(/^\/+/u, '')}`
+                ),
                 deployedSha: ((env.WB_COMMIT_SHA ?? '').trim() || (env.GITHUB_SHA ?? '').trim()),
+                httpsUpgradeOrigin: normalized.httpsUpgradeOrigin,
                 wbVersion: (env.WB_VERSION ?? '').trim(),
               },
             };
@@ -588,7 +593,11 @@ jobs:
             const baseUrl = serverUrl.replace(/[?#].*$/u, '').replace(/\/+$/u, '');
             try {
               const parsed = new URL(baseUrl);
-              if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.host) return baseUrl;
+              if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.host) {
+                const httpsUpgradeOrigin =
+                  parsed.protocol === 'http:' && !parsed.port ? `https://${parsed.hostname}` : undefined;
+                return { baseUrl, httpsUpgradeOrigin, origin: parsed.origin };
+              }
             } catch {}
             return undefined;
           }
@@ -614,11 +623,10 @@ jobs:
                 return 0;
               }
               const remainingMs = deadline - Date.now();
-              if (remainingMs <= 0) break;
-              const sleepMs = Math.min(options.retryDelayMs, remainingMs);
-              const retrySeconds = Number((sleepMs / 1000).toFixed(3));
+              if (remainingMs <= options.retryDelayMs) break;
+              const retrySeconds = Number((options.retryDelayMs / 1000).toFixed(3));
               console.log(`Health check attempt ${attempt} failed (${lastDiagnostic}). Retrying in ${retrySeconds} seconds...`);
-              await sleep(sleepMs);
+              await sleep(options.retryDelayMs);
             }
             console.log(`::error::Health check failed after ${attempt} attempts (${lastDiagnostic})`);
             return 1;
@@ -645,19 +653,38 @@ jobs:
           }
 
           async function probeSingleUrl(url, config, timeoutMs, deadline) {
+            const requestDeadline = Math.min(deadline, Date.now() + timeoutMs);
+            let currentUrl = url;
             let res;
             let body;
             try {
-              res = await fetch(url, {
-                headers: { 'cache-control': 'no-cache', connection: 'close' },
-                redirect: 'follow',
-                signal: AbortSignal.timeout(timeoutMs),
-              });
-              if (res.ok) body = await res.text();
-              else await res.body?.cancel().catch(() => {});
+              for (let hop = 0; ; hop += 1) {
+                const hopTimeoutMs = requestDeadline - Date.now();
+                if (hopTimeoutMs <= 0) {
+                  return {
+                    kind: 'failed',
+                    abortAttempt: true,
+                    diagnostic: `${url} -> ${Date.now() >= deadline ? 'poll deadline exceeded' : 'The operation was aborted due to timeout'}`,
+                  };
+                }
+                res = await fetch(currentUrl, {
+                  headers: { 'cache-control': 'no-cache', connection: 'close' },
+                  redirect: 'manual',
+                  signal: AbortSignal.timeout(hopTimeoutMs),
+                });
+                if (res.status >= 300 && res.status < 400) {
+                  await res.body?.cancel().catch(() => {});
+                  const redirectCheck = resolveAllowedRedirect(url, currentUrl, res.status, res.headers.get('location'), config, hop);
+                  if (redirectCheck.kind === 'failed') return redirectCheck;
+                  currentUrl = redirectCheck.nextUrl;
+                  continue;
+                }
+                if (res.ok) body = await res.text();
+                else await res.body?.cancel().catch(() => {});
+                break;
+              }
             } catch (error) {
-              const message = error instanceof Error ? error.message : String(error);
-              return { kind: 'failed', abortAttempt: true, diagnostic: `${url} -> ${message}` };
+              return { kind: 'failed', abortAttempt: true, diagnostic: `${url} -> ${formatFetchError(error)}` };
             }
             if (Date.now() > deadline) {
               return { kind: 'failed', abortAttempt: true, diagnostic: `${url} -> poll deadline exceeded` };
@@ -681,6 +708,46 @@ jobs:
               kind: 'version_mismatch',
               diagnostic: `Expected version ${expected}, but got ${JSON.stringify(version)} from ${url}`,
             };
+          }
+
+          function resolveAllowedRedirect(originalUrl, currentUrl, status, location, config, hop) {
+            if (!location) {
+              return { kind: 'failed', abortAttempt: false, diagnostic: `${originalUrl} -> HTTP ${status} without Location` };
+            }
+            if (hop >= MAX_REDIRECTS) {
+              return { kind: 'failed', abortAttempt: false, diagnostic: `${originalUrl} -> too many redirects` };
+            }
+            let nextUrl;
+            try {
+              nextUrl = new URL(location, currentUrl);
+            } catch {
+              return { kind: 'failed', abortAttempt: false, diagnostic: `${originalUrl} -> invalid redirect Location` };
+            }
+            const sameOrigin = nextUrl.origin === config.baseOrigin;
+            const allowedUpgrade =
+              config.httpsUpgradeOrigin !== undefined &&
+              nextUrl.origin === config.httpsUpgradeOrigin &&
+              !(currentUrl.startsWith('https://') && nextUrl.protocol === 'http:');
+            if (!sameOrigin && !allowedUpgrade) {
+              return {
+                kind: 'failed',
+                abortAttempt: false,
+                diagnostic: `${originalUrl} -> cross-origin redirect to ${nextUrl.origin}`,
+              };
+            }
+            return { kind: 'ok', nextUrl: nextUrl.href };
+          }
+
+          function formatFetchError(error) {
+            if (!(error instanceof Error)) return String(error);
+            const cause = error.cause;
+            if (cause && typeof cause === 'object') {
+              const detail =
+                (typeof cause.message === 'string' && cause.message.trim()) ||
+                (typeof cause.code === 'string' && cause.code.trim());
+              if (detail && detail !== error.message) return `${error.message} (${detail})`;
+            }
+            return error.message;
           }
 
           function extractJsonVersion(body) {

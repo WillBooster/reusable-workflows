@@ -35,6 +35,7 @@ await verifyExplicitPathUrlNormalizationAndShaMatching();
 await verifyCheckedOutBranchShaOverridesEventGithubSha();
 await verifyTimeoutAbortsRemainingCandidates();
 await verifyDeadlineBoundsInFlightAndSubsequentCandidates();
+await verifyRedirectOriginValidationAndNetworkCause();
 
 console.log('Checked post-deploy health probing, version locking, and Discord URL formatting.');
 
@@ -156,7 +157,9 @@ async function verifyRollingDeployLocksVersionEndpoint() {
       paths.push(req.url);
       if (req.url === '/api/ping') {
         pingCalls += 1;
-        sendJson(res, 200, { status: 'ok', version: pingCalls === 1 ? 'v1.0.0' : 'v1.0.1' });
+        if (pingCalls === 1) sendJson(res, 200, { status: 'ok', version: 'v1.0.0' });
+        else if (pingCalls === 2) sendText(res, 404, 'Restarting');
+        else sendJson(res, 200, { status: 'ok', version: 'v1.0.1' });
         return;
       }
       sendJson(res, 200, { status: 'ok', version: 'v1.0.1' });
@@ -164,12 +167,12 @@ async function verifyRollingDeployLocksVersionEndpoint() {
     async (origin) => {
       const result = await runHealthCheck({ SERVER_URL: origin, WB_VERSION: 'v1.0.1' }, [
         '--retry-delay-ms=10',
-        '--poll-timeout-ms=1000',
+        '--poll-timeout-ms=1500',
       ]);
       assert.equal(result.code, 0, result.output);
-      assert.deepEqual(paths, ['/api/ping', '/api/ping']);
+      assert.deepEqual(paths, ['/api/ping', '/api/ping', '/api/ping']);
       assert.match(result.output, /Expected version v1\.0\.1, but got "v1\.0\.0"/u);
-      assert.match(result.output, /Health check passed on attempt 2: .+\/api\/ping \(version: v1\.0\.1\)/u);
+      assert.match(result.output, /Health check passed on attempt 3: .+\/api\/ping \(version: v1\.0\.1\)/u);
     }
   );
 }
@@ -206,21 +209,22 @@ async function verifyRollingDeployGatewayAndHtmlNeverFalsePass() {
 }
 
 async function verifyVersionlessResponsesFail() {
+  const paths = [];
   await withServer(
     (req, res) => {
+      paths.push(req.url);
       if (req.url === '/api/ping') sendJson(res, 200, { status: 'ok', version: '   ' });
       else sendHtml(res, 200, '<html>static site</html>');
     },
     async (origin) => {
       const rejected = await runHealthCheck({ SERVER_URL: origin, WB_VERSION: 'v1.0.0' }, [
-        '--retry-delay-ms=100',
+        '--retry-delay-ms=600',
         '--poll-timeout-ms=500',
       ]);
       assert.equal(rejected.code, 1, rejected.output);
-      assert.match(
-        rejected.output,
-        /::error::Health check failed after \d+ attempts \(.+HTTP 200 without JSON version\)/u
-      );
+      assert.deepEqual(paths.slice(0, 2), ['/api/ping', '/']);
+      assert.match(rejected.output, /HTTP 200 without JSON version/u);
+      assert.match(rejected.output, /::error::Health check failed after \d+ attempts/u);
     }
   );
 }
@@ -389,6 +393,60 @@ async function verifyDeadlineBoundsInFlightAndSubsequentCandidates() {
       assert.match(result.output, /::error::Health check failed after \d+ attempts/u);
     }
   );
+}
+
+async function verifyRedirectOriginValidationAndNetworkCause() {
+  const otherHits = [];
+  await withServer(
+    (req, res) => {
+      otherHits.push(req.url);
+      sendJson(res, 200, { version: 'v1.2.3' });
+    },
+    async (otherOrigin) => {
+      await withServer(
+        (req, res) => {
+          if (req.url === '/api/ping') {
+            res.writeHead(302, { location: `${otherOrigin}/health` }).end();
+          } else if (req.url === '/same-origin') {
+            res.writeHead(302, { location: '/target' }).end();
+          } else if (req.url === '/target') {
+            sendJson(res, 200, { version: 'v1.2.3' });
+          } else {
+            sendText(res, 404, 'Not Found');
+          }
+        },
+        async (deployedOrigin) => {
+          const crossOrigin = await runHealthCheck({ SERVER_URL: deployedOrigin, WB_VERSION: 'v1.2.3' }, [
+            '--retry-delay-ms=600',
+            '--poll-timeout-ms=500',
+          ]);
+          assert.equal(crossOrigin.code, 1, crossOrigin.output);
+          assert.deepEqual(otherHits, []);
+
+          const sameOrigin = await runHealthCheck({
+            SERVER_URL: deployedOrigin,
+            HEALTH_CHECK_PATH: '/same-origin',
+            WB_VERSION: 'v1.2.3',
+          });
+          assert.equal(sameOrigin.code, 0, sameOrigin.output);
+        }
+      );
+    }
+  );
+
+  let unusedPort;
+  await withServer(
+    (_req, res) => res.end(),
+    (origin) => {
+      unusedPort = new URL(origin).port;
+    }
+  );
+  const refused = await runHealthCheck({ SERVER_URL: `http://127.0.0.1:${unusedPort}`, WB_VERSION: 'v1.0.0' }, [
+    '--retry-delay-ms=600',
+    '--poll-timeout-ms=500',
+  ]);
+  assert.equal(refused.code, 1, refused.output);
+  assert.match(refused.output, /ECONNREFUSED/u);
 }
 
 function evaluateExpression(rawExpression, rawContext) {
