@@ -6,7 +6,7 @@
       "name": "reusable-workflows",
       "devDependencies": {
         "@actions/expressions": "0.3.62",
-        "@willbooster/wb": "26.4.1",
+        "@willbooster/wb": "26.5.0",
         "lefthook": "2.3.3",
         "one-way-git-sync": "7.0.3",
       },
@@ -27,7 +27,7 @@
 
     "@willbooster/shared-lib": ["@willbooster/shared-lib@10.18.0", "", {}, "sha512-R3wgsiueBaFvWU/uj8JXCvq3nkRQPfsb7j2ShZlkgAHYodiOBQt13kXuj/kDiEI9YJTdn9b0UvchuV3JBootOw=="],
 
-    "@willbooster/wb": ["@willbooster/wb@26.4.1", "", { "dependencies": { "code-gauge": "15.0.2" }, "bin": { "wb": "bin/index.js" } }, "sha512-XnT46LhpGBMHDhzSuwd1GNtP8kzA/IU5xzyI737Uogkckssk2R/h/seTImlX4mB4wBE1fdue4+6yVD9E7SF8RQ=="],
+    "@willbooster/wb": ["@willbooster/wb@26.5.0", "", { "dependencies": { "code-gauge": "15.0.2" }, "bin": { "wb": "bin/index.js" } }, "sha512-y94A6HFKYu0AKFP/+Nl6xl355bGfQO+myqh4vtanLwUrMriF98RynUBS7qwDA9k85nnisy106Eb/zStx2eeIEg=="],
 
     "atomic-sleep": ["atomic-sleep@1.0.0", "", {}, "sha512-kNOjDqAh7px0XWNI+4QbzoiR/nTkHAWNud2uvnJquD1/x5a7EQZMJT0AczqK0Qn67oY/TTQ1LbUKajZpp3I9tQ=="],
 
