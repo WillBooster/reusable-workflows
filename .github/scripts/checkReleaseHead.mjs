@@ -92,7 +92,12 @@ async function checkRelease({ attempt = '1', whileWaiting, duringBuild, expected
           GITHUB_SHA: eventSha,
         },
       });
-    if (movesToHead({ attempt })) assert.equal(runStep(moveStep).status, 0);
+    if (movesToHead({ attempt })) {
+      git(clone, 'remote', 'set-url', 'origin', path.join(cwd, 'unreachable'));
+      assert.notEqual(runStep(moveStep).status, 0);
+      git(clone, 'remote', 'set-url', 'origin', origin);
+      assert.equal(runStep(moveStep).status, 0);
+    }
     if (duringBuild) change[duringBuild]();
     const result = runStep(staleCheck);
     assert.equal(result.status, expected.status, result.stdout + result.stderr);

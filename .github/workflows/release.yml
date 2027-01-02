@@ -159,16 +159,17 @@ jobs:
       # hide the unpublished package.
       - if: ${{ github.run_attempt == '1' && toJSON(github.event.repository.private) == 'true' && !inputs.artifact_name && !github.event.deleted && startsWith(github.ref, 'refs/heads/') }}
         name: Move to the current branch head
-        # When the branch cannot be fetched, e.g. because it was deleted during the wait, the run's commit stays checked
-        # out and the stale check below decides. The empty helper turns off those of the runner.
+        # Fetching every branch tells a branch deleted during the wait, which the stale check below reports, from a
+        # failed fetch, which must not pass as a stale run. The empty helper turns off those of the runner.
         run: |
-          REMOTE_REF="refs/remotes/origin/$GITHUB_REF_NAME"
-          fetch_head() {
+          fetch_branches() {
             git -c credential.helper= \
               -c credential.helper='!f() { if [ "$1" = get ]; then printf "username=x-access-token\npassword=%s\n" "$GITHUB_TOKEN"; fi; }; f' \
-              fetch origin "+refs/heads/$GITHUB_REF_NAME:$REMOTE_REF"
+              fetch --prune origin '+refs/heads/*:refs/remotes/origin/*'
           }
-          if fetch_head || { sleep 5; fetch_head; }; then
+          fetch_branches || { sleep 5; fetch_branches; }
+          REMOTE_REF="refs/remotes/origin/$GITHUB_REF_NAME"
+          if git show-ref --verify --quiet "$REMOTE_REF"; then
             git checkout -B "$GITHUB_REF_NAME" "$REMOTE_REF"
           fi
         env:
