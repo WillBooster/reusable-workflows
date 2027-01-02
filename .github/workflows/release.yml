@@ -159,7 +159,9 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-          ref: ${{ env.CHECKOUT_REF }}
+          # After a failed checkout, the run's own commit: the branch may have been deleted during the wait, which the
+          # stale check reports only when this checkout succeeds.
+          ref: ${{ steps.checkout.outcome == 'success' && env.CHECKOUT_REF || '' }}
       - name: Check version files
         id: check-ver
         run: |
@@ -650,7 +652,7 @@ jobs:
           rm -f "$RUNNER_TEMP/discord-payload.json"
         env:
           # The link targets the tagged commit, which release scripts like npm version may
-          # create on top of github.sha.
+          # create on top of RELEASE_SHA.
           CONTENT_JSON: ${{ toJSON(format('[{0}]({1})の最新版 ([{2}]({1}/commit/{3})) をリリースしました。', github.event.repository.name, github.event.repository.html_url, steps.post-release-tag.outputs.tags, steps.post-release-tag.outputs.commit)) }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
 

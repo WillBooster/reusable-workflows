@@ -9,7 +9,9 @@ const workflow = Bun.YAML.parse(await fs.readFile('.github/workflows/release.yml
 const { env: jobEnv, steps } = workflow.jobs.release;
 const checkouts = steps.filter((step) => step.uses?.startsWith('actions/checkout@'));
 assert.equal(checkouts.length, 2);
-for (const step of checkouts) assert.equal(step.with.ref, '${{ env.CHECKOUT_REF }}');
+const [checkoutRef, rebuildRef] = checkouts.map((step) => step.with.ref);
+assert.equal(checkoutRef, '${{ env.CHECKOUT_REF }}');
+assert.equal(rebuildRef, "${{ steps.checkout.outcome == 'success' && env.CHECKOUT_REF || '' }}");
 
 const branch = 'refs/heads/main';
 assert.equal(evaluateCheckoutRef({ isPrivate: true }), branch);
@@ -45,7 +47,13 @@ async function checkStale({ attempt, movesAfterCheckout, status, stale }) {
     const origin = path.join(cwd, 'origin');
     const clone = path.join(cwd, 'clone');
     const git = (directory, ...args) => {
-      const result = spawnSync('git', ['-c', 'user.name=check', '-c', 'user.email=check@example.com', ...args], {
+      const settings = [
+        'user.name=check',
+        'user.email=check@example.com',
+        'commit.gpgSign=false',
+        'core.hooksPath=/dev/null',
+      ];
+      const result = spawnSync('git', [...settings.flatMap((setting) => ['-c', setting]), ...args], {
         cwd: directory,
         encoding: 'utf8',
       });
