@@ -236,7 +236,8 @@ function resolveEffectiveConfig(rawConfig, workingDir, seen = new Set()) {
     merged = { ...merged, ...ext.effective };
   }
   const effective = { ...merged, ...rawConfig };
-  const ok = effective.plugins === undefined || isSerializablePlugins(effective.plugins);
+  const inheritedRelative = rawConfig.plugins === undefined && hasRelativeSharePlugin(effective.plugins);
+  const ok = !inheritedRelative && (effective.plugins == null || isSerializablePlugins(effective.plugins));
   return { effective, ok };
 }
 
@@ -248,7 +249,7 @@ function loadExtendedConfig(workingDir, spec, seen) {
   const key = localFile ?? `pkg:${path.resolve(workingDir)}:${spec}`;
   if (seen.has(key)) return { ok: false };
   const loaded = localFile ? loadLocalShareFile(workingDir, localFile) : loadCodeModuleEsm(workingDir, spec);
-  if (!isPlainObject(loaded) || hasRelativeSharePlugin(loaded.plugins)) return { ok: false };
+  if (!isPlainObject(loaded)) return { ok: false };
   const nextSeen = new Set(seen);
   nextSeen.add(key);
   return resolveEffectiveConfig(loaded, workingDir, nextSeen);

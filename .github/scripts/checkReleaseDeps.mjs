@@ -222,7 +222,7 @@ await withRepo(async ({ commitFiles, cwd, runBuildStep, runReleaseStep, runRules
 await withRepo(async ({ commitFiles, cwd, runReleaseStep, runRulesStep, tag }) => {
   await commitFiles('feat: nested .config/releaserc.json with conditional ESM extends, subpaths, and decoy', {
     '.config/releaserc.json': JSON.stringify({
-      extends: ['./shared-release', 'cond-share', 'sub-share/config', 'sub-share/dir'],
+      extends: ['./shared-release', 'sub-share/config', 'cond-share', 'sub-share/dir'],
     }),
     '.config/shared-release.cjs':
       'module.exports = { plugins: ["@semantic-release/commit-analyzer", "@semantic-release/npm"] };\n',
@@ -246,7 +246,7 @@ await withRepo(async ({ commitFiles, cwd, runReleaseStep, runRulesStep, tag }) =
   await fs.writeFile(path.join(cwd, 'node_modules/sub-share/package.json'), JSON.stringify({ name: 'sub-share' }));
   await fs.writeFile(
     path.join(cwd, 'node_modules/sub-share/config.cjs'),
-    'module.exports = { tagFormat: "v${version}" };\n'
+    'module.exports = { plugins: ["./overridden-relative.cjs"], tagFormat: "v${version}" };\n'
   );
   await fs.writeFile(path.join(cwd, 'node_modules/sub-share/dir/index.cjs'), 'module.exports = { ci: true };\n');
   tag('v1.0.0');
@@ -254,7 +254,7 @@ await withRepo(async ({ commitFiles, cwd, runReleaseStep, runRulesStep, tag }) =
   runRulesStep({ runner: 'node' });
   await assert.rejects(fs.access(path.join(cwd, '.releaserc.json')));
   const updated = await readJson(cwd, '.config/releaserc.json');
-  assert.deepEqual(updated.extends, ['./shared-release', 'cond-share', 'sub-share/config', 'sub-share/dir']);
+  assert.deepEqual(updated.extends, ['./shared-release', 'sub-share/config', 'cond-share', 'sub-share/dir']);
   assert.equal(updated.plugins.length, 3);
   assert.equal(updated.plugins.includes('@semantic-release/npm'), false);
   assert.equal(await runReleaseStep(), 'ran-fallback-semantic-release\n');
