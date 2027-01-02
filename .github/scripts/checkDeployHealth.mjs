@@ -104,14 +104,18 @@ async function verifyImmediateApiPingLock() {
   const requests = [];
   await withServer(
     (req, res) => {
-      requests.push({ url: req.url, cacheControl: req.headers['cache-control'] });
+      requests.push({
+        url: req.url,
+        cacheControl: req.headers['cache-control'],
+        connection: req.headers.connection,
+      });
       sendJson(res, 200, { status: 'ok', version: 'v1.2.3' });
     },
     async (origin) => {
       const result = await runHealthCheck({ SERVER_URL: origin, WB_VERSION: 'v1.2.3' });
       assert.equal(result.code, 0, result.output);
       assert.match(result.output, /Health check passed on attempt 1: .+\/api\/ping \(version: v1\.2\.3\)/u);
-      assert.deepEqual(requests, [{ url: '/api/ping', cacheControl: 'no-cache' }]);
+      assert.deepEqual(requests, [{ url: '/api/ping', cacheControl: 'no-cache', connection: 'close' }]);
     }
   );
 }
@@ -226,6 +230,21 @@ async function verifyVersionlessResponsesFail() {
       assert.deepEqual(paths.slice(0, 2), ['/api/ping', '/']);
       assert.match(rejected.output, /HTTP 200 without JSON version/u);
       assert.match(rejected.output, /::error::Health check failed after \d+ attempts/u);
+    }
+  );
+
+  await withServer(
+    (req, res) => {
+      if (req.url === '/api/ping') sendText(res, 500, 'Database Error');
+      else sendHtml(res, 200, '<html>app shell</html>');
+    },
+    async (origin) => {
+      const failed = await runHealthCheck({ SERVER_URL: origin, WB_VERSION: 'v1.0.0' }, [
+        '--retry-delay-ms=600',
+        '--poll-timeout-ms=500',
+      ]);
+      assert.equal(failed.code, 1, failed.output);
+      assert.match(failed.output, /\/api\/ping -> HTTP 500; .+\/ -> HTTP 200 without JSON version/u);
     }
   );
 }
@@ -381,20 +400,18 @@ async function verifyDeadlineBoundsInFlightAndSubsequentCandidates() {
     (req, res) => {
       paths.push(req.url);
       if (req.url === '/api/ping') {
-        const timer = setTimeout(() => sendText(res, 404, 'Late Not Found'), 800);
+        const timer = setTimeout(() => sendText(res, 404, 'Late Not Found'), 1500);
         req.socket.on('close', () => clearTimeout(timer));
         return;
       }
       sendJson(res, 200, { version: 'v1.0.0' });
     },
     async (origin) => {
-      const result = await runHealthCheck({ SERVER_URL: origin, WB_VERSION: 'v1.0.0' }, ['--poll-timeout-ms=450']);
+      const result = await runHealthCheck({ SERVER_URL: origin, WB_VERSION: 'v1.0.0' }, ['--poll-timeout-ms=500']);
       assert.equal(result.code, 1, result.output);
-      assert.ok(
-        paths.every((urlPath) => urlPath === '/api/ping'),
-        `Expected / never to be probed past deadline, got ${JSON.stringify(paths)}`
-      );
-      assert.match(result.output, /::error::Health check failed after \d+ attempts/u);
+      assert.deepEqual(paths, ['/api/ping']);
+      assert.match(result.output, /aborted due to timeout/u);
+      assert.match(result.output, /::error::Health check failed after 1 attempts/u);
     }
   );
 }

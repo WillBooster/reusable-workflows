@@ -634,22 +634,22 @@ jobs:
 
           async function probeAttempt(urlsToProbe, initialLockedUrl, config, options, deadline) {
             let lockedUrl = initialLockedUrl;
-            let lastDiagnostic = 'poll deadline exceeded';
+            const diagnostics = [];
             for (const url of urlsToProbe) {
               const remainingMs = deadline - Date.now();
               if (remainingMs <= 0) break;
               const result = await probeSingleUrl(url, config, Math.min(options.requestTimeoutMs, remainingMs), deadline);
-              lastDiagnostic = result.diagnostic;
               if (result.kind === 'passed') {
-                return { lockedUrl: url, lastDiagnostic, passedMessage: `${url} (version: ${result.version})` };
+                return { lockedUrl: url, lastDiagnostic: '', passedMessage: `${url} (version: ${result.version})` };
               }
+              diagnostics.push(result.diagnostic);
               if (result.kind === 'version_mismatch') {
                 lockedUrl = url;
                 break;
               }
               if (result.abortAttempt) break;
             }
-            return { lockedUrl, lastDiagnostic };
+            return { lockedUrl, lastDiagnostic: diagnostics.join('; ') || 'poll deadline exceeded' };
           }
 
           async function probeSingleUrl(url, config, timeoutMs, deadline) {
@@ -723,12 +723,7 @@ jobs:
             } catch {
               return { kind: 'failed', abortAttempt: false, diagnostic: `${originalUrl} -> invalid redirect Location` };
             }
-            const sameOrigin = nextUrl.origin === config.baseOrigin;
-            const allowedUpgrade =
-              config.httpsUpgradeOrigin !== undefined &&
-              nextUrl.origin === config.httpsUpgradeOrigin &&
-              !(currentUrl.startsWith('https://') && nextUrl.protocol === 'http:');
-            if (!sameOrigin && !allowedUpgrade) {
+            if (nextUrl.origin !== config.baseOrigin && nextUrl.origin !== config.httpsUpgradeOrigin) {
               return {
                 kind: 'failed',
                 abortAttempt: false,
