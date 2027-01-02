@@ -465,6 +465,8 @@ jobs:
             : # The retry action runs this via `bash -c` without -e, so without this a failing
             : # deploy/ci-setup or cd would fall through and deploy anyway, reporting success.
             set -euo pipefail
+            : # A later attempt must not keep what a failed one reported.
+            echo "system_packages=" >> "$GITHUB_OUTPUT"
             : # GCP_SA_KEY_JSON may be used in deploy/ci-setup
             bash "$RUNNER_TEMP/run-ci-setup.sh" deploy/ci-setup
             cd "$WORKING_DIRECTORY"
@@ -615,6 +617,18 @@ jobs:
           trap 'echo "::warning::The package list of the deployed image could not be made."' ERR
           bash "$RUNNER_TEMP/run-ci-setup.sh" deploy/image
           if [[ ! -s "$IMAGE_ID_FILE" ]]; then exit 0; fi
+          name="$(basename "$work_dir")"
+          : # An image that was built a second time has the packages of the deployed one only if both builds report the
+          : # same hash (see README.md).
+          if [[ -n "$DEPLOYED_SYSTEM_PACKAGES" ]]; then
+            rebuilt_packages="$(docker run --rm --network none --entrypoint cat "$(cat "$IMAGE_ID_FILE")" \
+              /etc/system-packages.sha256 || true)"
+            if [[ "$rebuilt_packages" == "$DEPLOYED_SYSTEM_PACKAGES" ]]; then
+              name="$name-compared"
+            else
+              echo "::warning::The image that was built again is not proven to have the system packages of the deployed one."
+            fi
+          fi
           : # Volumes, because Docker on a Mac runs in a virtual machine that does not see the folders of the runner: it
           : # mounts an empty one instead and reports no error.
           image_volume="$(docker volume create)"
@@ -649,9 +663,10 @@ jobs:
           fi
           {
             echo "file=$work_dir/image-packages.cdx.json"
-            echo "name=$(basename "$work_dir")"
+            echo "name=$name"
           } >> "$GITHUB_OUTPUT"
         env:
+          DEPLOYED_SYSTEM_PACKAGES: ${{ steps.deploy.outputs.system_packages }}
           # v0.77.0. Older releases were compromised once (GHSA-69fq-xp46-6x23), so never refer to a tag.
           SCANNER_IMAGE: ghcr.io/aquasecurity/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
       - if: ${{ !cancelled() && steps.image-packages.outputs.file }}
