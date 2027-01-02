@@ -11,11 +11,12 @@ const pullRequest = (title, login = app) => ({
   event: { pull_request: { title, user: { login } } },
   event_name: 'pull_request',
 });
-const push = (message, actor = app) => ({
+const push = (message, actor = app, ref_name = 'main') => ({
   ...enabled,
   actor,
   event: { head_commit: { message } },
   event_name: 'push',
+  ref_name,
 });
 const high = 'fix(deps): resolve high vulnerabilities';
 const low = 'fix(deps): resolve medium and low vulnerabilities';
@@ -26,7 +27,18 @@ const repairRuns = {
   'a merged repair': push(`${high} (#1)`),
   "an agent's repair": pullRequest('chore(deps): pin zod to 4.6.6'),
 };
+const dispatch = (actor = app) => ({ ...enabled, actor, event_name: 'workflow_dispatch', ref_name: 'main' });
+/** The App starts a release by itself, or moves the branch for releases, only to deliver repairs of high vulnerabilities. */
+const releaseWorkflows = new Set(['deploy.yml', 'release.yml']);
+const releaseRuns = {
+  'a release that ends with a medium or low repair': push(`${low} (#2)`, app, 'release'),
+  'a release that ends with another change': push('feat: add a page (#3)', app, 'release'),
+  'a release that the App starts': dispatch(),
+};
 const ordinaryRuns = {
+  "another person's release": push(high, 'somebody', 'release'),
+  'a deployment that a workflow starts': dispatch('github-actions[bot]'),
+
   "another author's pull request": pullRequest(high, 'somebody'),
   "another person's push": push(high, 'somebody'),
   "the App's pull request without a repair": pullRequest('fix: upload scripts'),
@@ -62,7 +74,7 @@ for (const file of fs.readdirSync('.github/workflows').filter((name) => name.end
       if (typeof expression !== 'string' || !expression.startsWith('${{')) return expression;
       const context = JSON.parse(
         JSON.stringify({
-          github: { ...github, event: { ...event, repository: { private: visibility } } },
+          github: { ...github, event: { ...event, repository: { default_branch: 'main', private: visibility } } },
           inputs: { ...defaults, ...inputs },
           vars,
         }),
@@ -127,7 +139,8 @@ for (const file of fs.readdirSync('.github/workflows').filter((name) => name.end
         const labels = evaluate(true, { ci_label }, pullRequest(high));
         assert.ok(labels.includes(ci_label) && labels !== 'repair', `${file}:${name} ignores the label ${ci_label}`);
       }
-      for (const [description, context] of Object.entries(repairRuns)) {
+      const preferred = releaseWorkflows.has(file) ? { ...repairRuns, ...releaseRuns } : repairRuns;
+      for (const [description, context] of Object.entries(preferred)) {
         for (const runs_on of ['', '["self-hosted","Linux","X64","large"]']) {
           const message = `${file}:${name} does not send ${description} to the runners for repairs`;
           assert.equal(evaluate(true, { runs_on }, context), 'repair', message);
