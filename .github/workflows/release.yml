@@ -357,7 +357,10 @@ jobs:
           path: ${{ inputs.artifact_path || '.tmp/release-artifacts' }}
       - if: ${{ !inputs.skip_build }}
         name: Build
-        run: if [[ "$(cat package.json)" == *'"build":'* ]]; then ${{ steps.env-info.outputs.runner }} run build; fi
+        run: |
+          if node -e 'const s = JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).scripts; process.exit(typeof s?.build === "string" ? 0 : 1)'; then
+            ${{ steps.env-info.outputs.runner }} run build
+          fi
         env:
           # The consumer build script loads env vars through wb/fnox (step-scoped; see the fnox
           # check step above).
@@ -483,6 +486,7 @@ jobs:
           ${{ steps.env-info.outputs.runner == 'bun' && 'bun' || 'node' }} - <<'EOF'
           const { execFileSync, spawnSync } = require("node:child_process");
           const fs = require("node:fs");
+          const os = require("node:os");
           const path = require("node:path");
           const vm = require("node:vm");
 
@@ -501,6 +505,13 @@ jobs:
             usesMultiRelease &&
             !settings &&
             fs.readdirSync(".").find((name) => /^(\.multi-releaserc|multi-release\.config\.)/u.test(name));
+          const depPatchRules = [
+            { breaking: true, release: "major" },
+            { type: "chore", scope: "deps", release: "patch" },
+            { type: "chore", scope: "deps-*", release: "patch" },
+            { type: "build", scope: "deps", release: "patch" },
+            { type: "build", scope: "deps-*", release: "patch" },
+          ];
 
           if (forceAll) {
             if (usesMultiRelease) {
@@ -544,16 +555,10 @@ jobs:
             fs.existsSync("bun.lock") && globalThis.Bun?.JSONC
               ? globalThis.Bun.JSONC.parse(fs.readFileSync("bun.lock", "utf8"))
               : undefined;
-          const baseBunLocks = new Map();
+          const lockCache = new Map();
+          const workspaceDirs = discoverWorkspaceDirs();
 
           if (usesMultiRelease) {
-            const workspaceDirs = headBunLock
-              ? Object.keys(headBunLock.workspaces ?? {}).filter(
-                  (dir) => dir !== "" && fs.existsSync(`${dir}/package.json`),
-                )
-              : (Array.isArray(manifest.workspaces) ? manifest.workspaces : (manifest.workspaces?.packages ?? []))
-                  .flatMap((pattern) => fs.globSync(`${pattern}/package.json`))
-                  .map((file) => path.posix.normalize(path.dirname(file)).replaceAll("\\", "/"));
             const ignorePrivate = settings?.ignorePrivate ?? true;
             const allowedPackages = settings?.rootFiles?.packages;
             const callerRootFiles = settings?.rootFiles?.files ?? [];
@@ -577,7 +582,7 @@ jobs:
               }
               if (!hasUnreleasedDepCommit(lastTag)) continue;
               if (deploysService || (lastTag && packageHasShippedDepChanges(dir, lastTag))) {
-                depAffected.push({ manifestPath, name: pkg.name });
+                depAffected.push({ absDir: fs.realpathSync(dir), dir, name: pkg.name });
               }
             }
             if (depAffected.length > 0) {
@@ -589,12 +594,16 @@ jobs:
                 const rootLocks = ["bun.lock", "yarn.lock", "package-lock.json", "pnpm-lock.yaml"].filter((file) =>
                   fs.existsSync(file),
                 );
-                const files = [
-                  ...new Set([...callerRootFiles, ...rootLocks, ...depAffected.map((pkg) => pkg.manifestPath)]),
-                ];
+                const files = [...new Set([...callerRootFiles, ...rootLocks, ...depAffected.map((pkg) => pkg.dir)])];
                 const packages = [...new Set([...depAffected.map((pkg) => pkg.name), ...callerAffected])];
                 manifest["multi-release"] = { ...settings, rootFiles: { ...settings?.rootFiles, files, packages } };
                 fs.writeFileSync("package.json", JSON.stringify(manifest, undefined, 2));
+              }
+              const allowedDirs = depAffected.map((pkg) => pkg.absDir);
+              prependAnalyzer(depPatchRules, allowedDirs);
+              for (const { dir } of depAffected) {
+                const pkgReleaserc = `${dir}/.releaserc.json`;
+                if (fs.existsSync(pkgReleaserc)) prependAnalyzerToFile(pkgReleaserc, depPatchRules, allowedDirs);
               }
             }
             process.exit();
@@ -612,34 +621,76 @@ jobs:
           ];
           const shouldRelease =
             deploysService || (Boolean(lastTag) && pkgDirs.some((dir) => packageHasShippedDepChanges(dir, lastTag)));
-          if (shouldRelease) {
-            prependAnalyzer([
-              { breaking: true, release: "major" },
-              { type: "chore", scope: "deps", release: "patch" },
-              { type: "chore", scope: "deps-*", release: "patch" },
-              { type: "build", scope: "deps", release: "patch" },
-              { type: "build", scope: "deps-*", release: "patch" },
-            ]);
+          if (shouldRelease) prependAnalyzer(depPatchRules);
+
+          function discoverWorkspaceDirs() {
+            if (headBunLock) {
+              return Object.keys(headBunLock.workspaces ?? {}).filter(
+                (dir) => dir !== "" && fs.existsSync(`${dir}/package.json`),
+              );
+            }
+            const patterns = Array.isArray(manifest.workspaces)
+              ? manifest.workspaces
+              : (manifest.workspaces?.packages ?? []);
+            return patterns
+              .flatMap((pattern) => fs.globSync(`${pattern}/package.json`))
+              .map((file) => path.posix.normalize(path.dirname(file)).replaceAll("\\", "/"));
           }
 
-          function prependAnalyzer(releaseRules) {
-            const analyzer = "@semantic-release/commit-analyzer";
+          function prependAnalyzer(releaseRules, allowedDirs) {
             const targetName = hasManifestRelease ? "package.json" : releasercPath;
-            const options = releaseConfig.plugins?.map((plugin) => [plugin].flat()).find(([name]) => name === analyzer)?.[1];
-            // Without either, the analyzer does not see the breaking change in a header such as "feat!: x".
-            if (options?.preset !== "conventionalcommits" && !options?.parserOpts?.breakingHeaderPattern) {
-              console.log(
-                `::warning::No analyzer options in ${targetName} say how to parse breaking headers, so the commits of this release follow only the rules of the repository.`,
-              );
-              return;
-            }
-            releaseConfig.plugins = [[analyzer, { ...options, releaseRules }], ...releaseConfig.plugins];
+            const entry = buildAnalyzerEntry(releaseConfig, targetName, releaseRules, allowedDirs);
+            if (!entry) return;
+            releaseConfig.plugins = [entry, ...releaseConfig.plugins];
             if (hasManifestRelease) {
               manifest.release = releaseConfig;
               fs.writeFileSync("package.json", JSON.stringify(manifest, undefined, 2));
             } else {
               fs.writeFileSync(releasercPath, JSON.stringify(releaseConfig, undefined, 2));
             }
+          }
+
+          function prependAnalyzerToFile(filePath, releaseRules, allowedDirs) {
+            const pkgConfig = JSON.parse(fs.readFileSync(filePath, "utf8"));
+            if (!Array.isArray(pkgConfig.plugins)) return;
+            const entry = buildAnalyzerEntry(pkgConfig, filePath, releaseRules, allowedDirs);
+            if (!entry) return;
+            pkgConfig.plugins = [entry, ...pkgConfig.plugins];
+            fs.writeFileSync(filePath, JSON.stringify(pkgConfig, undefined, 2));
+          }
+
+          function buildAnalyzerEntry(cfg, targetName, releaseRules, allowedDirs) {
+            const analyzer = "@semantic-release/commit-analyzer";
+            const options = cfg.plugins?.map((plugin) => [plugin].flat()).find(([name]) => name === analyzer)?.[1];
+            // Without either, the analyzer does not see the breaking change in a header such as "feat!: x".
+            if (options?.preset !== "conventionalcommits" && !options?.parserOpts?.breakingHeaderPattern) {
+              console.log(
+                `::warning::No analyzer options in ${targetName} say how to parse breaking headers, so the commits of this release follow only the rules of the repository.`,
+              );
+              return undefined;
+            }
+            if (!allowedDirs) return [analyzer, { ...options, releaseRules }];
+            const wrapperPath = path.join(process.env.RUNNER_TEMP || os.tmpdir(), "release-dep-analyzer.cjs");
+            fs.writeFileSync(
+              wrapperPath,
+              [
+                'const fs = require("node:fs");',
+                'const { createRequire } = require("node:module");',
+                'const { pathToFileURL } = require("node:url");',
+                "module.exports = {",
+                "  async analyzeCommits(pluginConfig, context) {",
+                "    const cwd = context.cwd && fs.existsSync(context.cwd) ? fs.realpathSync(context.cwd) : context.cwd;",
+                "    if (!pluginConfig.allowedDirs.includes(cwd)) return null;",
+                "    const req = createRequire(pluginConfig.resolveBase);",
+                '    const mod = await import(pathToFileURL(req.resolve("@semantic-release/commit-analyzer")).href);',
+                "    const analyze = mod.analyzeCommits ?? mod.default?.analyzeCommits;",
+                "    const { allowedDirs: _a, resolveBase: _r, ...analyzerConfig } = pluginConfig;",
+                "    return analyze(analyzerConfig, context);",
+                "  },",
+                "};",
+              ].join("\n"),
+            );
+            return [wrapperPath, { ...options, allowedDirs, resolveBase: path.resolve("package.json"), releaseRules }];
           }
 
           function findLastTag(tagTemplate) {
@@ -702,29 +753,62 @@ jobs:
               /\b(?:build-ts|start)\s+app\b|\bbuildAppWithNotices\b|\b(?:esbuild|vite\s+build|webpack|tsup|rollup)\b/u.test(
                 buildScript,
               );
-            const runtimeRoots = Object.keys({ ...headPkg.dependencies, ...headPkg.optionalDependencies });
-            const shippedRoots = isBundled
-              ? [
-                  ...new Set([
-                    ...runtimeRoots,
-                    ...Object.keys({ ...(pkgDir === "." ? manifest.devDependencies : {}), ...headPkg.devDependencies }),
-                  ]),
-                ]
-              : runtimeRoots;
-            if (shippedRoots.length === 0) return false;
+            const runtimeSpecs = { ...headPkg.dependencies, ...headPkg.optionalDependencies };
+            const shippedSpecs = isBundled
+              ? { ...(pkgDir === "." ? manifest.devDependencies : {}), ...headPkg.devDependencies, ...runtimeSpecs }
+              : runtimeSpecs;
+            if (Object.keys(shippedSpecs).length === 0) return false;
 
+            const baseRef = `refs/tags/${tag}`;
             if (headBunLock) {
-              let baseLock = baseBunLocks.get(tag);
-              if (baseLock === undefined) {
-                const text = gitShow(tag, "bun.lock");
-                baseLock = text ? globalThis.Bun.JSONC.parse(text) : null;
-                baseBunLocks.set(tag, baseLock);
-              }
+              const baseLock = readCached(tag, "bun.lock", (text) => globalThis.Bun.JSONC.parse(text));
               if (!baseLock) return true;
               const wsKey = pkgDir === "." ? "" : pkgDir;
-              return bunLockClosure(headBunLock, wsKey, isBundled, "HEAD") !== bunLockClosure(baseLock, wsKey, isBundled, `refs/tags/${tag}`);
+              return (
+                bunLockClosure(headBunLock, wsKey, isBundled, "HEAD") !==
+                bunLockClosure(baseLock, wsKey, isBundled, baseRef)
+              );
             }
-            return gitDiffChanged(tag, ["yarn.lock", "package-lock.json", "pnpm-lock.yaml"]);
+            if (fs.existsSync("yarn.lock")) {
+              const headYarn = readHeadCached("yarn.lock", parseYarnLock);
+              const baseYarn = readCached(tag, "yarn.lock", parseYarnLock);
+              if (!baseYarn) return true;
+              return (
+                yarnLockClosure(headYarn, pkgDir, headPkg, isBundled, "HEAD") !==
+                yarnLockClosure(baseYarn, pkgDir, basePkg, isBundled, baseRef)
+              );
+            }
+            if (fs.existsSync("package-lock.json")) {
+              const headNpm = readHeadCached("package-lock.json", JSON.parse);
+              const baseNpm = readCached(tag, "package-lock.json", JSON.parse);
+              if (!baseNpm) return true;
+              return (
+                npmLockClosure(headNpm, pkgDir, headPkg, isBundled) !==
+                npmLockClosure(baseNpm, pkgDir, basePkg, isBundled)
+              );
+            }
+            if (fs.existsSync("pnpm-lock.yaml")) {
+              const headPnpm = readHeadCached("pnpm-lock.yaml", parseYaml);
+              const basePnpm = readCached(tag, "pnpm-lock.yaml", parseYaml);
+              if (!basePnpm) return true;
+              return pnpmLockClosure(headPnpm, pkgDir, isBundled) !== pnpmLockClosure(basePnpm, pkgDir, isBundled);
+            }
+            return false;
+          }
+
+          function readHeadCached(filePath, parse) {
+            const cacheKey = `HEAD:${filePath}`;
+            if (!lockCache.has(cacheKey)) lockCache.set(cacheKey, parse(fs.readFileSync(filePath, "utf8")));
+            return lockCache.get(cacheKey);
+          }
+
+          function readCached(tag, filePath, parse) {
+            const cacheKey = `${tag}:${filePath}`;
+            if (!lockCache.has(cacheKey)) {
+              const text = gitShow(tag, filePath);
+              lockCache.set(cacheKey, text ? parse(text) : null);
+            }
+            return lockCache.get(cacheKey);
           }
 
           function manifestShippedFields(pkg) {
@@ -800,6 +884,273 @@ jobs:
             }
           }
 
+          function parseYarnLock(text) {
+            const map = new Map();
+            if (/^__metadata:/mu.test(text)) {
+              const parsed = parseYaml(text) ?? {};
+              for (const [rawKey, entry] of Object.entries(parsed)) {
+                if (rawKey === "__metadata" || !entry || typeof entry !== "object") continue;
+                const record = {
+                  dependencies: { ...entry.dependencies, ...entry.optionalDependencies },
+                  integrity: String(entry.checksum ?? ""),
+                  resolved: String(entry.resolution ?? ""),
+                  version: String(entry.version ?? ""),
+                };
+                for (const selector of splitTopLevelCommas(rawKey)) {
+                  map.set(selector, record);
+                  const npmIdx = selector.indexOf("@npm:", 1);
+                  if (npmIdx > 0) map.set(`${selector.slice(0, npmIdx)}@${selector.slice(npmIdx + 5)}`, record);
+                }
+              }
+              return map;
+            }
+            let currentSelectors = [];
+            let currentEntry;
+            let currentSubMap;
+            for (const rawLine of text.split(/\r?\n/u)) {
+              const trimmed = rawLine.trim();
+              if (!trimmed || trimmed.startsWith("#")) continue;
+              const indent = rawLine.length - rawLine.trimStart().length;
+              if (indent === 0 && trimmed.endsWith(":")) {
+                currentEntry = { dependencies: {}, integrity: "", resolved: "", version: "" };
+                currentSubMap = undefined;
+                currentSelectors = splitTopLevelCommas(trimmed.slice(0, -1)).map(unquoteYarnToken);
+                for (const selector of currentSelectors) map.set(selector, currentEntry);
+              } else if (indent === 2 && currentEntry) {
+                if (trimmed.endsWith(":")) {
+                  const section = unquoteYarnToken(trimmed.slice(0, -1));
+                  currentSubMap =
+                    section === "dependencies" || section === "optionalDependencies" ? currentEntry.dependencies : undefined;
+                } else {
+                  currentSubMap = undefined;
+                  const [key, value] = splitFirstToken(trimmed);
+                  if (key === "version" || key === "resolved" || key === "integrity") {
+                    currentEntry[key] = value;
+                  }
+                }
+              } else if (indent >= 4 && currentSubMap) {
+                const [depName, depRange] = splitFirstToken(trimmed);
+                if (depName) currentSubMap[depName] = depRange;
+              }
+            }
+            return map;
+          }
+
+          function splitTopLevelCommas(input) {
+            const parts = [];
+            let start = 0;
+            let inQuotes = false;
+            for (let i = 0; i < input.length; i++) {
+              const ch = input[i];
+              if (ch === "\\" && inQuotes) i++;
+              else if (ch === '"') inQuotes = !inQuotes;
+              else if (ch === "," && !inQuotes) {
+                parts.push(input.slice(start, i).trim());
+                start = i + 1;
+              }
+            }
+            const tail = input.slice(start).trim();
+            if (tail) parts.push(tail);
+            return parts;
+          }
+
+          function splitFirstToken(line) {
+            let i = 0;
+            if (line[0] === '"') {
+              i = 1;
+              while (i < line.length && line[i] !== '"') {
+                if (line[i] === "\\") i++;
+                i++;
+              }
+              i++;
+            } else {
+              while (i < line.length && !/\s/u.test(line[i])) i++;
+            }
+            return [unquoteYarnToken(line.slice(0, i)), unquoteYarnToken(line.slice(i).trim())];
+          }
+
+          function unquoteYarnToken(token) {
+            const t = token.trim();
+            return t.startsWith('"') && t.endsWith('"') ? JSON.parse(t) : t;
+          }
+
+          function yarnLockClosure(lockMap, pkgDir, pkg, includeDev, gitRef) {
+            const rootPkg =
+              gitRef === "HEAD" ? manifest : JSON.parse(gitShow(gitRef, "package.json", true) ?? "{}");
+            const workspacesByName = new Map();
+            for (const dir of ["." , ...workspaceDirs]) {
+              const relPath = dir === "." ? "package.json" : `${dir}/package.json`;
+              const text = gitRef === "HEAD" ? (fs.existsSync(relPath) ? fs.readFileSync(relPath, "utf8") : undefined) : gitShow(gitRef, relPath, true);
+              if (!text) continue;
+              const wsPkg = JSON.parse(text);
+              if (wsPkg.name) workspacesByName.set(wsPkg.name, { dir, pkg: wsPkg });
+            }
+            const resolved = {};
+            const visited = new Set();
+            const startSpecs = {
+              ...(includeDev ? { ...(pkgDir === "." ? rootPkg.devDependencies : {}), ...pkg.devDependencies } : {}),
+              ...pkg.dependencies,
+              ...pkg.optionalDependencies,
+            };
+            for (const [name, range] of Object.entries(startSpecs)) visitSpec(name, String(range));
+            return stableStringify(resolved);
+
+            function visitSpec(name, range) {
+              const visitKey = `${name}@${range}`;
+              if (visited.has(visitKey)) return;
+              visited.add(visitKey);
+              const entry = lockMap.get(visitKey) ?? lockMap.get(`${name}@npm:${range}`);
+              const wsMatch =
+                range.startsWith("workspace:") || entry?.resolved?.includes("@workspace:")
+                  ? workspacesByName.get(name)
+                  : !entry && workspacesByName.has(name)
+                    ? workspacesByName.get(name)
+                    : undefined;
+              if (wsMatch) {
+                for (const [dep, depRange] of Object.entries({
+                  ...wsMatch.pkg.dependencies,
+                  ...wsMatch.pkg.optionalDependencies,
+                })) {
+                  visitSpec(dep, String(depRange));
+                }
+                return;
+              }
+              if (!entry) {
+                resolved[visitKey] = [range];
+                return;
+              }
+              resolved[visitKey] = [entry.version, entry.resolved, entry.integrity];
+              for (const [dep, depRange] of Object.entries(entry.dependencies)) {
+                visitSpec(dep, String(depRange));
+              }
+            }
+          }
+
+          function npmLockClosure(lock, pkgDir, pkg, includeDev) {
+            const resolved = {};
+            const visited = new Set();
+            const startNames = Object.keys({
+              ...(includeDev ? { ...(pkgDir === "." ? manifest.devDependencies : {}), ...pkg.devDependencies } : {}),
+              ...pkg.dependencies,
+              ...pkg.optionalDependencies,
+            });
+            if (lock.packages) {
+              const startPrefix = pkgDir === "." ? "" : pkgDir;
+              for (const name of startNames) visitPackages(startPrefix, name);
+              return stableStringify(resolved);
+            }
+            const depsTree = lock.dependencies ?? {};
+            for (const name of startNames) visitLegacy(depsTree, name, "");
+            return stableStringify(resolved);
+
+            function visitPackages(prefix, name) {
+              let cur = prefix;
+              let foundKey;
+              while (true) {
+                const candidate = cur ? `${cur}/node_modules/${name}` : `node_modules/${name}`;
+                if (candidate in lock.packages) {
+                  foundKey = candidate;
+                  break;
+                }
+                if (!cur) break;
+                const slash = cur.lastIndexOf("/node_modules/");
+                cur = slash >= 0 ? cur.slice(0, slash) : cur.startsWith("node_modules/") ? "" : "";
+              }
+              if (!foundKey || visited.has(foundKey)) return;
+              visited.add(foundKey);
+              const entry = lock.packages[foundKey];
+              if (!entry) return;
+              if (entry.link && entry.resolved && lock.packages[entry.resolved]) {
+                const target = lock.packages[entry.resolved];
+                for (const dep of Object.keys({ ...target.dependencies, ...target.optionalDependencies })) {
+                  visitPackages(entry.resolved, dep);
+                }
+                return;
+              }
+              resolved[foundKey] = [entry.version ?? "", entry.resolved ?? "", entry.integrity ?? ""];
+              for (const dep of Object.keys({ ...entry.dependencies, ...entry.optionalDependencies })) {
+                visitPackages(foundKey, dep);
+              }
+            }
+
+            function visitLegacy(tree, name, scopePath) {
+              const entry = tree[name];
+              if (!entry) return;
+              const key = scopePath ? `${scopePath}/${name}` : name;
+              if (visited.has(key)) return;
+              visited.add(key);
+              resolved[key] = [entry.version ?? "", entry.resolved ?? "", entry.integrity ?? ""];
+              for (const dep of Object.keys(entry.requires ?? {})) {
+                if (entry.dependencies && dep in entry.dependencies) visitLegacy(entry.dependencies, dep, key);
+                else visitLegacy(tree, dep, scopePath);
+              }
+            }
+          }
+
+          function pnpmLockClosure(lock, pkgDir, includeDev) {
+            const importerKey = pkgDir === "." ? "." : pkgDir;
+            const importers = lock?.importers ?? {};
+            const snapshots = lock?.snapshots ?? lock?.packages ?? {};
+            const packages = lock?.packages ?? {};
+            const resolved = {};
+            const visitedImporters = new Set();
+            const visitedSnapshots = new Set();
+            visitImporter(importerKey, includeDev);
+            return stableStringify(resolved);
+
+            function visitImporter(key, withDev) {
+              if (visitedImporters.has(key)) return;
+              visitedImporters.add(key);
+              const imp = importers[key];
+              if (!imp) return;
+              const specs = { ...imp.dependencies, ...imp.optionalDependencies, ...(withDev ? imp.devDependencies : {}) };
+              for (const [name, raw] of Object.entries(specs)) {
+                const ver = typeof raw === "string" ? raw : raw?.version;
+                if (!ver) continue;
+                if (ver.startsWith("link:")) {
+                  visitImporter(path.posix.normalize(path.posix.join(key, ver.slice(5))) || ".", false);
+                } else {
+                  visitSnapshot(resolveSnapshotKey(name, ver));
+                }
+              }
+            }
+
+            function resolveSnapshotKey(name, ver) {
+              if (`${name}@${ver}` in snapshots) return `${name}@${ver}`;
+              if (`/${name}@${ver}` in snapshots) return `/${name}@${ver}`;
+              if (`/${name}/${ver}` in snapshots) return `/${name}/${ver}`;
+              return ver;
+            }
+
+            function visitSnapshot(snapKey) {
+              if (!snapKey || visitedSnapshots.has(snapKey)) return;
+              visitedSnapshots.add(snapKey);
+              const snap = snapshots[snapKey];
+              if (!snap) {
+                resolved[snapKey] = [snapKey];
+                return;
+              }
+              const cleanKey = snapKey.includes("(") ? snapKey.slice(0, snapKey.indexOf("(", 1)) : snapKey;
+              const pkgMeta = packages[cleanKey] ?? snap;
+              resolved[snapKey] = [JSON.stringify(pkgMeta.resolution ?? cleanKey)];
+              for (const [dep, depVer] of Object.entries({ ...snap.dependencies, ...snap.optionalDependencies })) {
+                const verStr = String(depVer);
+                if (verStr.startsWith("link:")) continue;
+                visitSnapshot(resolveSnapshotKey(dep, verStr));
+              }
+            }
+          }
+
+          function parseYaml(text) {
+            if (globalThis.Bun?.YAML) return globalThis.Bun.YAML.parse(text);
+            const out = execFileSync(
+              "ruby",
+              ["-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.safe_load(STDIN.read, aliases: true))"],
+              { encoding: "utf8", input: text },
+            );
+            return JSON.parse(out);
+          }
+
           function gitShow(tagOrRef, filePath, isFullRef = false) {
             const ref = isFullRef ? tagOrRef : `refs/tags/${tagOrRef}`;
             const result = spawnSync("git", ["show", `${ref}:${filePath}`], { encoding: "utf8" });
@@ -830,7 +1181,7 @@ jobs:
         name: Release
         id: release
         run: |
-          if [[ "$(cat package.json)" == *'"release":'* ]]; then
+          if node -e 'const s = JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).scripts; process.exit(typeof s?.release === "string" ? 0 : 1)'; then
             ${{ steps.env-info.outputs.runner }} run release
           else
             # Because the latest semantic-release doesn't work on Bun
